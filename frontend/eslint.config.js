@@ -87,6 +87,7 @@ export default defineConfig([
         {
           paths: [
             { name: "@shared/api/http-client", message: "Requests live in the api folder of an entity." },
+            { name: "@shared/api/event-stream", message: "Streams live in the api folder of an entity." },
             { name: "axios", message: "Use the functions of an entity." }
           ]
         }

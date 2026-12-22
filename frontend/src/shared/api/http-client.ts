@@ -33,6 +33,9 @@ export const configureHttpClient = (newHandlers: IHttpClientHandlers) => {
   handlers = newHandlers;
 };
 
+// The stream reader opens its own connection with the same session.
+export const httpClientHandlers = () => handlers;
+
 client.interceptors.request.use((config) => {
   const sent = config as TSentConfig;
   const token = handlers?.getAccessToken();

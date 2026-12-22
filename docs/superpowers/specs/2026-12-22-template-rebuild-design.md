@@ -159,7 +159,8 @@ Take each package from Garagey and remove domain references:
   post-commit publish), empty in the template. No generic interface.
   `docs/EXTENDING.md` shows how a module adds its field and call.
 - Dropped from Garagey's auth/user: business mode (`business_enabled`, its
-  endpoint, `RequireBusinessMode`), unused `is_active`/`is_verified` columns.
+  endpoint, `RequireBusinessMode`) and `is_verified` with every read of it.
+  `is_active` stays: Garagey's user queries filter on it.
   `role` stays `user`/`admin` with no promotion endpoint. *(builder's call)*
 - Jobs kept: password reset request (worker), refresh token purge (scheduler),
   welcome and password-changed emails.

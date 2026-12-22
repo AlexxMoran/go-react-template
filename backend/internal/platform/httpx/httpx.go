@@ -143,6 +143,11 @@ func WriteError(c *gin.Context, logger *slog.Logger, err error) {
 	if !ok {
 		appErr = apperror.Internal(err)
 	}
+	logFailure(c, logger, appErr)
+	JSON(c, appErr.Status, errorEnvelope{Error: bodyOf(appErr)})
+}
+
+func logFailure(c *gin.Context, logger *slog.Logger, appErr *apperror.Error) {
 	if appErr.Status >= http.StatusInternalServerError && logger != nil {
 		attrs := append(RequestAttrs(c),
 			slog.String("event", "request_failed"),
@@ -155,12 +160,15 @@ func WriteError(c *gin.Context, logger *slog.Logger, err error) {
 		}
 		Logger(c, logger).LogAttrs(c.Request.Context(), failureLevel(c), "request failed", attrs...)
 	}
-	JSON(c, appErr.Status, errorEnvelope{Error: errorBody{
+}
+
+func bodyOf(appErr *apperror.Error) errorBody {
+	return errorBody{
 		Message:    appErr.Message,
 		MessageKey: appErr.MessageKey,
 		Fields:     appErr.Fields,
 		Details:    appErr.Details,
-	}})
+	}
 }
 
 // A request whose client went away fails on its cancelled context, and nothing

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestLoadReadsOptionalTemplateFlags(t *testing.T) {
 	t.Setenv("JWT_ACCESS_SECRET", "test-access-secret-test-access-secret")
@@ -113,5 +116,18 @@ func TestLoadRejectsPlaceholderSecretsInProduction(t *testing.T) {
 
 	if _, err := Load(); err == nil {
 		t.Fatal("expected production config with the template's placeholder secret to fail")
+	}
+}
+
+func TestLoadDefaultsStreamLimits(t *testing.T) {
+	t.Setenv("JWT_ACCESS_SECRET", "test-access-secret-test-access-secret")
+	t.Setenv("JWT_REFRESH_SECRET", "test-refresh-secret-test-refresh-secret")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if cfg.HTTP.StreamMaxDuration != 10*time.Minute || cfg.HTTP.StreamKeepAlive != 15*time.Second {
+		t.Fatalf("stream limits = %v / %v, want 10m / 15s", cfg.HTTP.StreamMaxDuration, cfg.HTTP.StreamKeepAlive)
 	}
 }

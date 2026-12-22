@@ -37,13 +37,15 @@ type LogConfig struct {
 }
 
 type HTTPConfig struct {
-	Host            string
-	Port            int
-	ReadTimeout     time.Duration
-	WriteTimeout    time.Duration
-	ShutdownTimeout time.Duration
-	RequestTimeout  time.Duration
-	MaxBodyBytes    int64
+	Host              string
+	Port              int
+	ReadTimeout       time.Duration
+	WriteTimeout      time.Duration
+	ShutdownTimeout   time.Duration
+	RequestTimeout    time.Duration
+	StreamMaxDuration time.Duration
+	StreamKeepAlive   time.Duration
+	MaxBodyBytes      int64
 }
 
 type RateLimitConfig struct {
@@ -182,13 +184,15 @@ func Load() (Config, error) {
 			Level: getenv("LOG_LEVEL", "info"),
 		},
 		HTTP: HTTPConfig{
-			Host:            getenv("HTTP_HOST", "0.0.0.0"),
-			Port:            getenvInt("HTTP_PORT", 3000),
-			ReadTimeout:     getenvDuration("HTTP_READ_TIMEOUT", 10*time.Second),
-			WriteTimeout:    getenvDuration("HTTP_WRITE_TIMEOUT", 15*time.Second),
-			ShutdownTimeout: getenvDuration("HTTP_SHUTDOWN_TIMEOUT", 15*time.Second),
-			RequestTimeout:  getenvDuration("HTTP_REQUEST_TIMEOUT", 15*time.Second),
-			MaxBodyBytes:    getenvInt64("HTTP_MAX_BODY_BYTES", 1<<20),
+			Host:              getenv("HTTP_HOST", "0.0.0.0"),
+			Port:              getenvInt("HTTP_PORT", 3000),
+			ReadTimeout:       getenvDuration("HTTP_READ_TIMEOUT", 10*time.Second),
+			WriteTimeout:      getenvDuration("HTTP_WRITE_TIMEOUT", 15*time.Second),
+			ShutdownTimeout:   getenvDuration("HTTP_SHUTDOWN_TIMEOUT", 15*time.Second),
+			RequestTimeout:    getenvDuration("HTTP_REQUEST_TIMEOUT", 15*time.Second),
+			StreamMaxDuration: getenvDuration("HTTP_STREAM_MAX_DURATION", 10*time.Minute),
+			StreamKeepAlive:   getenvDuration("HTTP_STREAM_KEEP_ALIVE", 15*time.Second),
+			MaxBodyBytes:      getenvInt64("HTTP_MAX_BODY_BYTES", 1<<20),
 		},
 		DB: DBConfig{
 			Host:     getenv("DB_HOST", "localhost"),

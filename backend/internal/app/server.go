@@ -77,20 +77,34 @@ func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, jobCl
 
 	limit := rateLimitFactory(logger, limiter)
 	r.Use(middleware.BodySizeLimit(cfg.HTTP.MaxBodyBytes))
-	r.Use(middleware.Timeout(cfg.HTTP.RequestTimeout))
 
-	api := r.Group("/api")
+	var shared []gin.HandlerFunc
 	if cfg.RateLimit.Enabled {
 		// Ahead of authentication: a request turned away for a bad token costs
 		// the origin just as much as one that gets through, and would otherwise
 		// never be counted at all.
-		api.Use(limit(globalPolicy(cfg.RateLimit)))
+		shared = append(shared, limit(globalPolicy(cfg.RateLimit)))
 	}
-	api.Use(authenticate)
+	shared = append(shared, authenticate)
+	api, streamAPI := apiGroups(r, cfg, shared)
+	if cfg.Env == "development" {
+		streamAPI.GET("/dev/stream", devStream(cfg.HTTP))
+	}
 
 	authHandler.RegisterRoutes(api.Group("/auth"), requireAuth, limit)
 
 	return r
+}
+
+// apiGroups returns two groups on /api that share the given middleware and
+// differ only in their request timeout: ordinary routes get HTTP_REQUEST_TIMEOUT,
+// streaming routes get HTTP_STREAM_MAX_DURATION. A module that streams receives
+// a subgroup of streamAPI.
+func apiGroups(r *gin.Engine, cfg config.Config, shared []gin.HandlerFunc) (api, streamAPI *gin.RouterGroup) {
+	with := func(timeout time.Duration) []gin.HandlerFunc {
+		return append(append([]gin.HandlerFunc{}, shared...), middleware.Timeout(timeout))
+	}
+	return r.Group("/api", with(cfg.HTTP.RequestTimeout)...), r.Group("/api", with(cfg.HTTP.StreamMaxDuration)...)
 }
 
 // The backstop covers every route, including those that carry their own

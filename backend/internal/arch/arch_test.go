@@ -181,7 +181,7 @@ func TestGinStaysAtHTTPBoundary(t *testing.T) {
 			if imp != "github.com/gin-gonic/gin" {
 				continue
 			}
-			if isTransportFile(filepath.Base(path)) || filepath.Base(filepath.Dir(path)) == "middleware" {
+			if isTransportFile(filepath.Base(path)) || isTransportDir(filepath.Base(filepath.Dir(path))) {
 				continue
 			}
 			rel, _ := filepath.Rel(root, path)
@@ -190,9 +190,15 @@ func TestGinStaysAtHTTPBoundary(t *testing.T) {
 	})
 }
 
+// Every file in these platform packages is HTTP transport by definition.
+func isTransportDir(dir string) bool {
+	return dir == "middleware" || dir == "httpx"
+}
+
 func isTransportFile(base string) bool {
 	allowed := map[string]bool{
 		"server.go":          true,
+		"server_test.go":     true,
 		"handler.go":         true,
 		"input.go":           true,
 		"routes.go":          true,

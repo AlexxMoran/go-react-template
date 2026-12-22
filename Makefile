@@ -39,3 +39,8 @@ backend-%:
 backend/.env:
 	cp backend/.env.example backend/.env
 	@echo "Created backend/.env from template — review the JWT secrets before production."
+
+## rename: rename the project (usage: make rename MODULE=github.com/acme/billing NAME=billing)
+.PHONY: rename
+rename:
+	@scripts/rename.sh "$(MODULE)" "$(NAME)"

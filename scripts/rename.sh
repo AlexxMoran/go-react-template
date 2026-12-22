@@ -26,7 +26,7 @@ export RENAME_MODULE="$module" RENAME_NAME="$name" RENAME_DB_NAME="$db_name" REN
 # perl, not sed: the same invocation works with BSD and GNU tools, and \Q...\E
 # keeps dots and slashes in the module path literal.
 git ls-files -z -- ':!scripts/rename.sh' ':!scripts/rename-check.sh' |
-  xargs -0 grep -lIZ -E 'yourorg|goapp' |
+  xargs -0 grep -lI --null -E 'yourorg|goapp' |
   xargs -0 perl -pi -e '
     s{\Qgithub.com/yourorg/goapp\E}{$ENV{RENAME_MODULE}}g;
     s{\Qghcr.io/yourorg/goapp\E}{ghcr.io/$ENV{RENAME_OWNER}/$ENV{RENAME_NAME}}g;

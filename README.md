@@ -1,108 +1,80 @@
 # go-react-template
 
-A full-stack starter template: a **Go backend** (layered, operation-oriented) and
-a **React frontend** (FSD-lite, MobX + MUI), wired together and runnable with a
-single `docker compose up`.
+A production-shaped starting point for web products: a Go modular monolith and
+a React frontend, with authentication, background jobs, streaming, deployment
+and CI already in place. It carries no business logic beyond accounts, so it
+fits a small AI assistant as well as a CRM or a SaaS for businesses: you start
+with your own modules on day one.
 
-```
-go-react-template/
-├── backend/    Go API — Gin · pgx/sqlc · JWT auth · policy/RBAC authz   (modular monolith; see backend/README.md)
-├── frontend/   React 19 + TypeScript — Vite · MobX · MUI · axios        (see frontend/README.md)
-└── docker-compose.yml   db (Postgres) + redis + migrate (goose) + api + frontend
-```
+## What you get
 
-- **Backend**: see [backend/README.md](backend/README.md) for the architecture
-  (operation pattern, policies, JWT) and how to add a domain.
-- **Frontend**: a small authenticated shell — login / register / protected users
-  directory — talking to the Go API.
-
----
+- **Backend** (Go 1.26, Gin, PostgreSQL with sqlc and goose): modular monolith
+  with boundaries enforced by tests; API, worker and scheduler as separate
+  processes on Redis/asynq; rate limiting in Redis; Sentry through the logger;
+  emails rendered from per-locale templates; server-sent events ready for
+  streaming answers.
+- **Authentication**: registration, login, rotating refresh tokens in an
+  httpOnly cookie, profile, password change, password reset by email, account
+  deletion.
+- **Frontend** (React 19, TypeScript, Vite, MUI): Feature-Sliced Design with
+  lint-enforced layers, TanStack Query, typed API client generated from
+  OpenAPI, a session that survives lost connections, a stream reader, en/ru
+  translations, one themable design, Vitest logic and screen tests.
+- **Runtime**: Docker Compose for development (with Mailpit), a production
+  stack for one server behind Caddy with automatic HTTPS and daily backups,
+  GitHub Actions for checks and image releases.
+- **Docs for people and agents**: `AGENTS.md`, `CLAUDE.md` and guides that
+  coding agents read before they change anything, plus recipes for growing
+  the template.
 
 ## Quick start
 
 ```bash
-make up
-# first run creates backend/.env from the template, builds images,
-# runs migrations, then starts everything.
+make up        # first run creates backend/.env from the template
 ```
 
 | Service | URL |
-|---|---|
-| Frontend (Vite) | http://localhost:4200 |
+| --- | --- |
+| Frontend | http://localhost:4200 |
 | API | http://localhost:3000 |
-| API docs (Scalar) | http://localhost:3000/docs |
-| API health | http://localhost:3000/health/ready |
-| Mailpit (email inbox) | http://localhost:8025 |
-| PostgreSQL | localhost:5433 |
+| API docs | http://localhost:3000/docs |
+| Mailpit | http://localhost:8025 |
 
-Try it: open the frontend, **Register**, then **Login** — you land on the
-protected users page that lists accounts from the Go backend.
+Register, find the welcome email in Mailpit, sign in. `make help` lists the
+other commands; host ports can be changed in a root `.env` (see `.env.example`).
 
-Stop / reset:
+## Make it yours
 
 ```bash
-make down       # stop
-make clean      # stop + drop the database volume
-make logs       # tail logs
+make rename MODULE=github.com/acme/billing NAME=billing
+git diff   # review, then commit
 ```
 
-Run backend tooling through the root Makefile:
+It rewrites the Go module path, the project name in package files, compose,
+database defaults, image names and titles. Then read
+[docs/EXTENDING.md](docs/EXTENDING.md) and add your first module.
+
+## Checks
 
 ```bash
-make backend-test      # go test ./... (incl. architecture guardrails)
-make backend-sqlc      # regenerate type-safe DB code
-make backend-migrate-up
+make backend-test                 # unit tests, including architecture rules
+make backend-test-integration     # PostgreSQL and Redis in testcontainers
+docker compose exec frontend npm run check
+docker compose exec frontend npm test
 ```
 
----
+## Documentation
 
-## How the two halves connect
-
-- The Vite dev server proxies `/api/*` to the Go backend (`VITE_API_PROXY_TARGET`,
-  set to `http://api:3000` in compose). Because the browser only ever talks to the
-  frontend origin, there is **no CORS** and the refresh-token httpOnly cookie works
-  out of the box.
-- **Auth**: `POST /api/auth/login` returns an access token (kept in memory by MobX)
-  and sets a refresh cookie. Axios attaches the bearer token; on a `401` with
-  `message_key: "invalid_token"` it transparently calls `/api/auth/refresh`, rotates
-  the token, and retries the original request.
-- **Error contract**: the backend returns `{ "error": { message, message_key, fields } }`;
-  the frontend surfaces `message` via snackbars and uses `message_key` for control flow.
-- **Permissions**: list/detail responses include a `permissions` map computed from the
-  backend policy, so the UI can show/hide actions without re-implementing the rules.
-
----
-
-## Local development without Docker
-
-Backend (needs Go 1.26+ and a Postgres):
-
-```bash
-cd backend
-cp .env.example .env
-docker compose up -d db redis    # or your own Postgres + Redis
-DB_HOST=localhost make migrate-up
-make run                          # API on :3000
-```
-
-Frontend (needs Node 22+):
-
-```bash
-cd frontend
-npm install
-npm run dev                       # Vite on :4200, proxies /api to localhost:3000
-```
-
----
-
-## Provenance
-
-The backend is a Go port of a FastAPI/SQLAlchemy architecture; the frontend is
-adapted from a React shell originally built against that FastAPI backend. The
-adaptation aligned the API client to the Go contract (JSON login, `/auth/me`,
-`/auth/refresh`, the `{error:{...}}` envelope) and dropped the email-verification
-flow (the backend keeps an `is_verified` flag as an extension point).
+| | |
+| --- | --- |
+| [AGENTS.md](AGENTS.md) | principles and workflow shared by people and coding agents |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | processes, modules, layers, the contract |
+| [docs/BACKEND.md](docs/BACKEND.md) | backend rules: module shape, jobs, errors, rate limits, streaming |
+| [docs/FRONTEND.md](docs/FRONTEND.md) | frontend rules: layers, data, errors, theme, tests |
+| [docs/EXTENDING.md](docs/EXTENDING.md) | recipes: modules, providers (LLM, payments), integrations, jobs, streaming, organizations |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | production on one server |
+| [docs/OPENSPEC.md](docs/OPENSPEC.md) | how larger changes are specified |
 
 ## License
 
-MIT.
+[MIT](LICENSE).

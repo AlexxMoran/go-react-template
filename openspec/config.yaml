@@ -1,0 +1,18 @@
+schema: spec-driven
+
+context: |
+  Follow AGENTS.md, docs/OPENSPEC.md and the relevant backend/frontend guide.
+  Write prose in English; preserve OpenSpec headings, keywords and code identifiers.
+  Keep artifacts concise: record decisions and evidence, not research transcripts.
+
+rules:
+  proposal:
+    - Include research conclusions with relevant repository paths; distinguish observed behavior, assumptions and open questions.
+    - State scope and meaningful non-goals. Existing docs/plans are context, not approved requirements.
+  specs:
+    - Cover relevant failure, authorization and concurrent or stale-update scenarios alongside success cases.
+    - For capabilities without a current spec, use ADDED requirements grounded in researched behavior and the intended change.
+  design:
+    - Explain ownership and affected module, process, transaction or frontend state boundaries; include compatibility and migration decisions when relevant.
+  tasks:
+    - Include required tests, contract updates, generated files and documentation with the implementation they support; state how each task is verified.

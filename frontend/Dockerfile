@@ -24,11 +24,11 @@ RUN --mount=type=secret,id=sentry_auth_token,env=SENTRY_AUTH_TOKEN npm run build
 
 # The official Caddy image trails Go security releases, so Caddy is built here
 # on the backend's Go version. Bump both together when Trivy reports Go issues.
-FROM golang:1.26.11-alpine AS caddy
+FROM golang:1.26.12-alpine AS caddy
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7 && \
-    CGO_ENABLED=0 xcaddy build v2.11.7 --output /usr/bin/caddy --replace golang.org/x/net=golang.org/x/net@v0.62.0 \
+    CGO_ENABLED=0 xcaddy build v2.11.7 --output /usr/bin/caddy --replace golang.org/x/net=golang.org/x/net@v0.64.0 \
       --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.6
 
 # Production: Caddy serves the built files, proxies /api to the backend and

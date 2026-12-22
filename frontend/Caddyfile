@@ -1,0 +1,44 @@
+# SITE_ADDRESS is the public domain, for which Caddy obtains and renews a Let's
+# Encrypt certificate. Setting it to :80 serves plain HTTP for local checks.
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Cross-Origin-Opener-Policy "same-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		# MUI injects its styles at runtime, hence 'unsafe-inline' for styles only.
+		# Error reports go to Sentry's EU region; another region needs its host here.
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://*.ingest.de.sentry.io; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		-Server
+	}
+
+	# Only the API is exposed; /docs, /openapi.yaml, /metrics and health stay
+	# reachable inside the compose network alone.
+	handle /api/* {
+		reverse_proxy {$API_UPSTREAM:api:3000} {
+			# Streams reach the browser event by event instead of in buffered chunks.
+			flush_interval -1
+		}
+	}
+
+	# Hashed build output. A missing file must stay a 404: falling back to
+	# index.html would hand an old tab HTML for a stale chunk and cache it.
+	handle /assets/* {
+		root * /srv
+		@exists file
+		header @exists Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Client routes all resolve to the app shell, which is never cached.
+	handle {
+		root * /srv
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}

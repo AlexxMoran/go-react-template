@@ -1,13 +1,11 @@
 .DEFAULT_GOAL := help
 
-# Load .env if present so local tooling (migrations) can reuse the same values.
 -include .env
 
-# Pinned tool versions (run via `go run`, no global install required).
 SQLC_VERSION  := latest
-GOOSE_VERSION := latest
+# Keep in step with go.mod: production applies migrations through cmd/migrate.
+GOOSE_VERSION := v3.27.1
 
-# Local database connection (override per environment).
 DB_USER     ?= postgres
 DB_PASSWORD ?= postgres
 DB_NAME     ?= goapp
@@ -28,10 +26,22 @@ help:
 run:
 	go run ./cmd/api
 
-## build: compile the API binary into ./bin
+## run-worker: run the background worker locally
+.PHONY: run-worker
+run-worker:
+	go run ./cmd/worker
+
+## run-scheduler: run the periodic job scheduler locally (single instance only)
+.PHONY: run-scheduler
+run-scheduler:
+	go run ./cmd/scheduler
+
+## build: compile the API, worker and scheduler binaries into ./bin
 .PHONY: build
 build:
 	go build -ldflags="-s -w" -o bin/api ./cmd/api
+	go build -ldflags="-s -w" -o bin/worker ./cmd/worker
+	go build -ldflags="-s -w" -o bin/scheduler ./cmd/scheduler
 
 ## test: run unit tests (fast; no database)
 .PHONY: test
@@ -82,11 +92,6 @@ tidy:
 .PHONY: sqlc
 sqlc:
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) generate
-
-## seed: insert demo data (admin/user/articles); idempotent
-.PHONY: seed
-seed:
-	go run ./cmd/seed
 
 ## migrate-up: apply all pending migrations
 .PHONY: migrate-up

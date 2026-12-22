@@ -1,4 +1,4 @@
-import { Box, Stack, Typography } from "@mui/material";
+import { Stack, Typography } from "@mui/material";
 import { observer } from "mobx-react-lite";
 import type { FC } from "react";
 import { useTranslation } from "react-i18next";
@@ -20,10 +20,10 @@ export const ProfilePage: FC = observer(() => {
         </Typography>
       </Stack>
 
-      <Box sx={{ maxWidth: 720 }}>
+      <Stack spacing={3} sx={{ maxWidth: 720 }}>
         <AccountForm />
-      </Box>
-      <DeleteAccount />
+        <DeleteAccount />
+      </Stack>
     </Stack>
   );
 });

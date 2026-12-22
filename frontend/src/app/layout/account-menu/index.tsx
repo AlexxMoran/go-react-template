@@ -57,7 +57,7 @@ export const AccountMenu: FC<{ showName?: boolean }> = observer(({ showName = fa
             height: 34,
             fontSize: 13,
             fontWeight: 700,
-            bgcolor: "surface.raised",
+            bgcolor: "surface.subtle",
             color: "text.primary"
           }}
         >

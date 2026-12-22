@@ -1,0 +1,192 @@
+# Production stack for a single host. Run it from the directory that holds this
+# file and .env, made from backend/.env.example (see docs/DEPLOY.md):
+#
+#   docker compose -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# Compose reads that .env twice: for ${...} below and as every backend
+# service's environment, so each value is set once.
+#
+# Only Caddy (web) publishes ports. Postgres, Redis and the backend talk over the
+# internal network and are unreachable from outside the host.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-backend: &backend
+  env_file: .env
+  restart: unless-stopped
+  logging: *logging
+  networks: [internal]
+
+x-backend-environment: &backend-environment
+  DB_HOST: db
+  DB_PORT: 5432
+  REDIS_ADDR: redis:6379
+  # Requests reach the API only through Caddy, so its fixed address is the one
+  # hop whose X-Forwarded-For is trusted.
+  TRUSTED_PROXIES: 172.28.0.10/32
+
+services:
+  db:
+    # Same image family as development: switching to alpine on live data would
+    # change collation and silently corrupt text indexes.
+    image: postgres:17
+    restart: unless-stopped
+    logging: *logging
+    networks: [internal]
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *logging
+    networks: [internal]
+    # Append-only so queued jobs survive a restart.
+    # An empty --requirepass would turn authentication off, so refuse to start.
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}", "--no-auth-warning", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    <<: *backend
+    image: ${IMAGE_PREFIX}/migrate:${IMAGE_TAG}
+    restart: "no"
+    environment: *backend-environment
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    image: ${IMAGE_PREFIX}/api:${IMAGE_TAG}
+    environment: *backend-environment
+    healthcheck:
+      test: ["CMD", "/api", "-health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *backend
+    image: ${IMAGE_PREFIX}/worker:${IMAGE_TAG}
+    environment: *backend-environment
+    healthcheck:
+      test: ["CMD", "/worker", "-health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # Owns every periodic task: never scale it beyond one replica.
+  scheduler:
+    <<: *backend
+    image: ${IMAGE_PREFIX}/scheduler:${IMAGE_TAG}
+    environment: *backend-environment
+    healthcheck:
+      test: ["CMD", "/scheduler", "-health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  web:
+    image: ${IMAGE_PREFIX}/web:${IMAGE_TAG}
+    restart: unless-stopped
+    logging: *logging
+    networks:
+      internal:
+        ipv4_address: 172.28.0.10
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+    volumes:
+      # Certificates live here; losing the volume means re-issuing them and
+      # hitting Let's Encrypt rate limits on repeated deploys.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # Daily pg_dump into ./backups on the host. Copy that directory off the
+  # machine as well: a backup on the same disk does not survive losing it.
+  backup:
+    image: postgres:17
+    restart: unless-stopped
+    logging: *logging
+    networks: [internal]
+    environment:
+      PGHOST: db
+      PGUSER: ${DB_USER}
+      PGPASSWORD: ${DB_PASSWORD}
+      PGDATABASE: ${DB_NAME}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        while true; do
+          file="/backups/goapp-$$(date +%Y%m%d-%H%M%S).dump"
+          if pg_dump --format=custom --file="$$file.partial"; then
+            mv "$$file.partial" "$$file"
+            echo "backup written: $$file"
+          else
+            rm -f "$$file.partial"
+            echo "backup failed" >&2
+          fi
+          # -mtime rounds down to whole days and would keep one day extra.
+          find /backups -name 'goapp-*.dump' -mmin +"$$((BACKUP_KEEP_DAYS * 1440))" -delete
+          sleep 86400
+        done
+    depends_on:
+      db:
+        condition: service_healthy
+
+networks:
+  internal:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          # Dynamic addresses come from the upper half only, so no container
+          # can take web's fixed 172.28.0.10 before it starts.
+          ip_range: 172.28.0.128/25
+
+volumes:
+  db-data:
+  redis-data:
+  caddy-data:
+  caddy-config:

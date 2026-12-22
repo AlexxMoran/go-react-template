@@ -3,8 +3,6 @@ services:
     image: postgres:17
     restart: unless-stopped
     ports:
-      # Host port is overridable so the stack can run alongside other projects
-      # that already use these ports (set DB_HOST_PORT etc. in a root .env).
       - "${DB_HOST_PORT:-5433}:5432"
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
@@ -33,17 +31,18 @@ services:
     image: axllent/mailpit:latest
     restart: unless-stopped
     ports:
-      - "${MAILPIT_UI_PORT:-8025}:8025" # web UI at http://localhost:8025
-      - "${MAILPIT_SMTP_PORT:-1025}:1025" # SMTP
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+      - "${MAILPIT_SMTP_PORT:-1025}:1025"
 
   migrate:
     build:
       context: ./backend
       target: migrate
+    env_file:
+      - backend/.env
     environment:
-      GOOSE_DRIVER: postgres
-      GOOSE_DBSTRING: postgres://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@db:5432/${DB_NAME:-goapp}?sslmode=disable
-    command: ["up"]
+      DB_HOST: db
+      DB_PORT: 5432
     depends_on:
       db:
         condition: service_healthy
@@ -64,6 +63,11 @@ services:
       MAIL_DRIVER: smtp
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
+    healthcheck:
+      test: ["CMD", "/api", "-health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy
@@ -74,21 +78,68 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  worker:
+    build:
+      context: ./backend
+      target: worker
+    restart: unless-stopped
+    env_file:
+      - backend/.env
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      REDIS_ADDR: redis:6379
+      MAIL_DRIVER: smtp
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+    healthcheck:
+      test: ["CMD", "/worker", "-health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+
+  # Periodic tasks live here and nowhere else: deploy exactly one replica.
+  scheduler:
+    build:
+      context: ./backend
+      target: scheduler
+    restart: unless-stopped
+    env_file:
+      - backend/.env
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      REDIS_ADDR: redis:6379
+    healthcheck:
+      test: ["CMD", "/scheduler", "-health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      redis:
+        condition: service_healthy
+
   frontend:
     build:
       context: ./frontend
+      target: dev
     restart: unless-stopped
     ports:
       - "${FRONTEND_HOST_PORT:-4200}:4200"
     environment:
-      # The Vite dev server proxies /api to the Go backend over the compose network.
       VITE_API_PROXY_TARGET: http://api:3000
     volumes:
       - ./frontend:/frontend
       - /frontend/node_modules
-      # Read-only access to the OpenAPI contract so `npm run gen:api` can
-      # generate the TS client from inside the container (the frontend has no
-      # local Node toolchain). Resolves the script's ../backend/api path.
       - ./backend/api/openapi.yaml:/backend/api/openapi.yaml:ro
     depends_on:
       - api

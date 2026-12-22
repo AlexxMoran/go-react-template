@@ -6,7 +6,7 @@ COMPOSE := docker compose
 help:
 	@grep -E '^## ' $(MAKEFILE_LIST) | sed 's/## //' | awk -F': ' '{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
-## up: build and start the full stack (db + migrations + api + frontend)
+## up: build and start the full stack (db + migrations + api + worker + scheduler + frontend)
 .PHONY: up
 up: backend/.env
 	$(COMPOSE) up --build

@@ -2,13 +2,30 @@
 .DS_Store
 .idea/
 .vscode/
+*.swp
+*.swo
+*~
 
-# Backend env (see backend/.gitignore for the rest)
-backend/.env
-
-# Root compose env (host-port overrides etc.) — machine-specific
-/.env
+# Local environment files and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
 
 # Frontend
 frontend/node_modules/
 frontend/dist/
+
+# Local AI-assistant settings
+.claude/settings.local.json
+
+# Runtime, logs, and test artifacts
+*.log
+*.pid
+*.pid.lock
+*.coverprofile
+coverage/
+playwright-report/
+test-results/
+
+.superpowers/

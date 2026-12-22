@@ -27,5 +27,3 @@ frontend/dist/
 coverage/
 playwright-report/
 test-results/
-
-.superpowers/

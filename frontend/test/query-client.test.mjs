@@ -22,7 +22,7 @@ test("a request made offline fails at once and is sent one time", async () => {
   const client = createQueryClient(),
     query = failing(),
     mutation = failing();
-  const observer = new QueryObserver(client, { queryKey: ["cars"], queryFn: query.fn });
+  const observer = new QueryObserver(client, { queryKey: ["items"], queryFn: query.fn });
   const stop = observer.subscribe(() => {});
   const change = new MutationObserver(client, { mutationFn: mutation.fn });
   await assert.rejects(change.mutate(), /lost/);
@@ -50,7 +50,7 @@ test("coming back online does not load open data again", async () => {
 test("the end of a session removes loaded data and ignores late answers", async () => {
   const client = createQueryClient();
   let answer;
-  client.setQueryData(privateKey(1, "cars"), ["car"]);
+  client.setQueryData(privateKey(1, "items"), ["item"]);
   const observer = new QueryObserver(client, {
     queryKey: privateKey(1, "items"),
     queryFn: () =>
@@ -68,11 +68,11 @@ test("the end of a session removes loaded data and ignores late answers", async 
 
 test("an open screen stops showing private data as soon as the person changes", async () => {
   const client = createQueryClient();
-  const observer = new QueryObserver(client, { queryKey: privateKey(1, "cars"), queryFn: async () => ["car of 1"] });
+  const observer = new QueryObserver(client, { queryKey: privateKey(1, "items"), queryFn: async () => ["item of 1"] });
   const stop = observer.subscribe(() => {});
   await settle();
-  assert.deepEqual(observer.getCurrentResult().data, ["car of 1"]);
-  observer.setOptions({ queryKey: privateKey(2, "cars"), enabled: false });
+  assert.deepEqual(observer.getCurrentResult().data, ["item of 1"]);
+  observer.setOptions({ queryKey: privateKey(2, "items"), enabled: false });
   assert.equal(observer.getCurrentResult().data, undefined);
   stop();
 });

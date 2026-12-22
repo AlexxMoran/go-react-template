@@ -21,6 +21,8 @@
     "noUncheckedSideEffectImports": true,
     "paths": {
       "@app/*": ["src/app/*"],
+      "@entities/*": ["src/entities/*"],
+      "@features/*": ["src/features/*"],
       "@shared/*": ["src/shared/*"],
       "@pages/*": ["src/pages/*"]
     }

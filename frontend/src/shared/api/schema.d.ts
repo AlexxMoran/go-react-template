@@ -174,6 +174,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/password-reset/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request a password-reset email
+         * @description Always responds successfully, regardless of whether the email belongs to an account, to prevent account enumeration.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PasswordResetRequest"];
+                };
+            };
+            responses: {
+                /** @description If an active account exists, a password-reset email has been queued. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                422: components["responses"]["ValidationError"];
+                429: components["responses"]["TooManyRequests"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/password-reset/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Set a new password using a one-time reset token */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PasswordResetConfirmRequest"];
+                };
+            };
+            responses: {
+                /** @description Password changed and all existing refresh sessions revoked. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                400: components["responses"]["BadRequest"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/refresh": {
         parameters: {
             query?: never;
@@ -278,7 +361,35 @@ export interface paths {
         };
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Permanently delete the current account
+         * @description Requires the current password. Revokes every session and erases personal account fields.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["DeleteAccountRequest"];
+                };
+            };
+            responses: {
+                /** @description Account deleted; refresh cookie cleared. The access token stops working at once. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                400: components["responses"]["BadRequest"];
+                401: components["responses"]["Unauthorized"];
+                429: components["responses"]["TooManyRequests"];
+            };
+        };
         options?: never;
         head?: never;
         /** Update the current user's profile */
@@ -309,246 +420,86 @@ export interface paths {
         };
         trace?: never;
     };
-    "/api/v1/users/": {
+    "/api/auth/me/locale": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
-            cookie?: never;
-        };
-        /** List users (authenticated directory) */
-        get: {
-            parameters: {
-                query?: {
-                    skip?: components["parameters"]["Skip"];
-                    limit?: components["parameters"]["Limit"];
-                };
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description A page of users. */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["UserListEnvelope"];
-                    };
-                };
-                401: components["responses"]["Unauthorized"];
-            };
-        };
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/articles/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List articles */
-        get: {
-            parameters: {
-                query?: {
-                    skip?: components["parameters"]["Skip"];
-                    limit?: components["parameters"]["Limit"];
-                    status?: components["schemas"]["ArticleStatus"];
-                    author_id?: number;
-                    search?: string;
-                };
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description A page of articles. */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["ArticleListEnvelope"];
-                    };
-                };
-            };
-        };
-        put?: never;
-        /** Create an article */
-        post: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody: {
-                content: {
-                    "application/json": components["schemas"]["CreateArticleRequest"];
-                };
-            };
-            responses: {
-                /** @description The created article. */
-                201: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["ArticleEnvelope"];
-                    };
-                };
-                401: components["responses"]["Unauthorized"];
-                422: components["responses"]["ValidationError"];
-            };
-        };
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/articles/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["ArticleId"];
-            };
-            cookie?: never;
-        };
-        /** Get an article */
-        get: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path: {
-                    id: components["parameters"]["ArticleId"];
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description The article. */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["ArticleEnvelope"];
-                    };
-                };
-                403: components["responses"]["Forbidden"];
-                404: components["responses"]["NotFound"];
-            };
-        };
-        put?: never;
-        post?: never;
-        /** Delete an article */
-        delete: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path: {
-                    id: components["parameters"]["ArticleId"];
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Deletion confirmation message. */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["DataString"];
-                    };
-                };
-                401: components["responses"]["Unauthorized"];
-                403: components["responses"]["Forbidden"];
-                404: components["responses"]["NotFound"];
-            };
-        };
-        options?: never;
-        head?: never;
-        /** Update an article */
-        patch: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path: {
-                    id: components["parameters"]["ArticleId"];
-                };
-                cookie?: never;
-            };
-            requestBody: {
-                content: {
-                    "application/json": components["schemas"]["UpdateArticleRequest"];
-                };
-            };
-            responses: {
-                /** @description The updated article. */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["ArticleEnvelope"];
-                    };
-                };
-                401: components["responses"]["Unauthorized"];
-                403: components["responses"]["Forbidden"];
-                404: components["responses"]["NotFound"];
-            };
-        };
-        trace?: never;
-    };
-    "/api/v1/articles/{id}/publish": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["ArticleId"];
-            };
             cookie?: never;
         };
         get?: never;
-        put?: never;
-        /** Publish a draft article */
-        post: {
+        /**
+         * Save the current user's interface language
+         * @description Stores the language last chosen in the interface. Emails to the user are sent in it.
+         */
+        put: {
             parameters: {
                 query?: never;
                 header?: never;
-                path: {
-                    id: components["parameters"]["ArticleId"];
-                };
+                path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UpdateLocaleRequest"];
+                };
+            };
             responses: {
-                /** @description The published article. */
-                200: {
+                /** @description Locale saved. */
+                204: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content: {
-                        "application/json": components["schemas"]["ArticleEnvelope"];
-                    };
+                    content?: never;
                 };
                 400: components["responses"]["BadRequest"];
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
-                404: components["responses"]["NotFound"];
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/me/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change the current user's password
+         * @description Requires the current password. Revokes every other refresh session and rotates the calling session's refresh cookie, so the current device stays signed in while other devices are signed out.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ChangePasswordRequest"];
+                };
+            };
+            responses: {
+                /** @description A new token pair; the refresh cookie is rotated. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TokenResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
                 422: components["responses"]["ValidationError"];
             };
         };
@@ -575,28 +526,10 @@ export interface components {
             role: "user" | "admin";
             first_name: string;
             last_name: string;
+            locale: components["schemas"]["UserLocale"];
             is_active: boolean;
-            is_verified: boolean;
             /** Format: date-time */
             created_at: string;
-            permissions?: components["schemas"]["Permissions"];
-        };
-        /** @enum {string} */
-        ArticleStatus: "draft" | "published" | "archived";
-        Article: {
-            /** Format: int64 */
-            id: number;
-            /** Format: int64 */
-            author_id: number;
-            title: string;
-            content: string;
-            status: components["schemas"]["ArticleStatus"];
-            /** Format: date-time */
-            published_at?: string | null;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: date-time */
-            updated_at: string;
             permissions?: components["schemas"]["Permissions"];
         };
         TokenResponse: {
@@ -607,47 +540,50 @@ export interface components {
         RegisterRequest: {
             /** Format: email */
             email: string;
+            /** @description Latin letters, digits and ASCII symbols, no spaces. */
             password: string;
-            first_name?: string;
+            first_name: string;
             last_name?: string;
+            /** @description Interface language at registration. Defaults to "en". */
+            locale?: components["schemas"]["UserLocale"];
         };
         LoginRequest: {
             /** Format: email */
             email: string;
             password: string;
         };
+        PasswordResetRequest: {
+            /** Format: email */
+            email: string;
+        };
+        PasswordResetConfirmRequest: {
+            token: string;
+            /** @description Latin letters, digits and ASCII symbols, no spaces. */
+            password: string;
+        };
         UpdateProfileRequest: {
-            first_name?: string;
+            first_name: string;
             last_name?: string;
         };
-        CreateArticleRequest: {
-            title: string;
-            content?: string;
+        /**
+         * @description Language of emails sent to the user.
+         * @enum {string}
+         */
+        UserLocale: "ru" | "en";
+        UpdateLocaleRequest: {
+            locale: components["schemas"]["UserLocale"];
         };
-        UpdateArticleRequest: {
-            title: string;
-            content?: string;
+        DeleteAccountRequest: {
+            password: string;
         };
-        PaginationMeta: {
-            skip: number;
-            limit: number;
-            /** Format: int64 */
-            filtered_count: number;
-            /** Format: int64 */
-            total_count: number;
+        ChangePasswordRequest: {
+            current_password: string;
+            /** @description Latin letters, digits and ASCII symbols, no spaces. */
+            new_password: string;
         };
         UserEnvelope: {
             data: components["schemas"]["User"];
         };
-        ArticleEnvelope: {
-            data: components["schemas"]["Article"];
-        };
-        UserListEnvelope: {
-            data: components["schemas"]["User"][];
-        } & components["schemas"]["PaginationMeta"];
-        ArticleListEnvelope: {
-            data: components["schemas"]["Article"][];
-        } & components["schemas"]["PaginationMeta"];
         DataString: {
             data: string;
         };
@@ -663,6 +599,9 @@ export interface components {
         ErrorBody: {
             message: string;
             message_key: string;
+            details?: {
+                [key: string]: unknown;
+            };
             fields?: {
                 [key: string]: string;
             };
@@ -717,6 +656,15 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description Upstream dependency is unavailable. */
+        BadGateway: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description Validation failed (per-field messages in error.fields). */
         ValidationError: {
             headers: {
@@ -726,12 +674,17 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description Too many requests. */
+        TooManyRequests: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
     };
-    parameters: {
-        Skip: number;
-        Limit: number;
-        ArticleId: number;
-    };
+    parameters: never;
     requestBodies: never;
     headers: never;
     pathItems: never;

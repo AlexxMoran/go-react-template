@@ -18,14 +18,14 @@ Reusable React frontend, wired to the Go backend in this repo (`../backend`).
 The Vite dev server proxies `/api` to the backend (`VITE_API_PROXY_TARGET`,
 default `http://localhost:3000`). Endpoints used:
 
-| Call | Endpoint |
-|---|---|
-| login | `POST /api/auth/login` `{ email, password }` → `{ access_token }` |
-| register | `POST /api/auth/register` `{ email, password, first_name? }` |
-| me | `GET /api/auth/me` |
-| refresh | `POST /api/auth/refresh` (httpOnly cookie) |
-| logout | `POST /api/auth/logout` |
-| users | `GET /api/v1/users?skip=&limit=` |
+| Call     | Endpoint                                                          |
+| -------- | ----------------------------------------------------------------- |
+| login    | `POST /api/auth/login` `{ email, password }` → `{ access_token }` |
+| register | `POST /api/auth/register` `{ email, password, first_name? }`      |
+| me       | `GET /api/auth/me`                                                |
+| refresh  | `POST /api/auth/refresh` (httpOnly cookie)                        |
+| logout   | `POST /api/auth/logout`                                           |
+| users    | `GET /api/v1/users?skip=&limit=`                                  |
 
 ## Quick Start
 

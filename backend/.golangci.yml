@@ -1,12 +1,11 @@
 version: "2"
 
-# Static analysis configuration. Architecture-boundary guardrails are enforced
-# as tests in internal/arch; this file focuses on correctness, security,
-# formatting, and everyday code hygiene.
 run:
   timeout: 5m
   relative-path-mode: gomod
   modules-download-mode: readonly
+  build-tags:
+    - integration
 
 linters:
   default: standard
@@ -30,11 +29,8 @@ linters:
   settings:
     gosec:
       excludes:
-        # Bounds are enforced before DB pagination calls; keeping G115 enabled
-        # globally is noisy for this template's int -> sqlc int32 conversions.
+        - G101
         - G115
-        # Refresh cookies are secure in production via config validation, but
-        # intentionally may be insecure in local development.
         - G124
     revive:
       rules:

@@ -1,13 +1,8 @@
-// Package config loads all runtime configuration from environment variables.
-//
-// This mirrors the Python backend's pydantic-settings layer: a single typed
-// Config struct, grouped into sub-structs, loaded once at startup. In local
-// development a .env file is loaded first (via godotenv) for convenience; in
-// production the process environment is the single source of truth.
 package config
 
 import (
 	"fmt"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -18,19 +13,23 @@ import (
 )
 
 type Config struct {
-	Env       string
-	Log       LogConfig
-	HTTP      HTTPConfig
-	DB        DBConfig
-	JWT       JWTConfig
-	Cookie    CookieConfig
-	CORS      CORSConfig
-	RateLimit RateLimitConfig
-	Metrics   MetricsConfig
-	Redis     RedisConfig
-	Jobs      JobsConfig
-	Mail      MailConfig
-	Cache     CacheConfig
+	Env           string
+	Log           LogConfig
+	HTTP          HTTPConfig
+	DB            DBConfig
+	JWT           JWTConfig
+	Cookie        CookieConfig
+	CORS          CORSConfig
+	RateLimit     RateLimitConfig
+	Proxies       TrustedProxiesConfig
+	Metrics       MetricsConfig
+	Redis         RedisConfig
+	Jobs          JobsConfig
+	Worker        WorkerConfig
+	Scheduler     SchedulerConfig
+	Mail          MailConfig
+	App           AppConfig
+	ErrorTracking ErrorTrackingConfig
 }
 
 type LogConfig struct {
@@ -43,52 +42,73 @@ type HTTPConfig struct {
 	ReadTimeout     time.Duration
 	WriteTimeout    time.Duration
 	ShutdownTimeout time.Duration
-	// RequestTimeout bounds how long a single handler may run; it is applied as a
-	// context deadline on each request so downstream DB calls are cancelled.
-	RequestTimeout time.Duration
-	// MaxBodyBytes caps the request body size (415/400 beyond it).
-	MaxBodyBytes int64
+	RequestTimeout  time.Duration
+	MaxBodyBytes    int64
 }
 
-// RateLimitConfig configures the per-client-IP token-bucket rate limiter.
 type RateLimitConfig struct {
 	Enabled bool
-	// RPS is the sustained requests-per-second allowed per client IP.
-	RPS float64
-	// Burst is the maximum momentary burst above the sustained rate.
-	Burst int
+	RPS     float64
+	Burst   int
 }
 
-// MetricsConfig controls the optional Prometheus-compatible HTTP metrics
-// endpoint. It is intentionally small for the template: real projects can wire
-// the endpoint to Prometheus, Grafana Cloud, Datadog, or any other scraper.
+// Empty means no proxy is trusted and the peer address is used as-is. Behind a
+// CDN or load balancer that address is theirs, which would put every client in
+// one bucket, so a deployment with hops in front must describe them here.
+//
+// Platform names a CDN whose own header carries the client address; Gin trusts
+// that header without checking the peer, so the origin must be unreachable
+// except through the CDN or anyone can forge it.
+type TrustedProxiesConfig struct {
+	CIDRs    []string
+	Platform string
+}
+
 type MetricsConfig struct {
 	Enabled bool
 }
 
-// RedisConfig is the connection to Redis, used as the asynq job broker.
 type RedisConfig struct {
 	Addr     string
 	Password string
 	DB       int
 }
 
-// JobsConfig configures the background-job runtime (asynq).
 type JobsConfig struct {
-	// Enabled turns the worker server and scheduler on. The enqueue client is
-	// always available; when disabled, no worker consumes the queue.
-	Enabled bool
-	// Concurrency is the number of tasks processed in parallel by the worker.
 	Concurrency int
 }
 
-// MailConfig configures outbound email. Driver "log" prints messages (dev/no-op
-// default); "smtp" sends via the configured SMTP server (e.g. Mailpit/Mailhog
-// locally, a provider in production).
+type WorkerConfig struct {
+	Host string
+	Port int
+}
+
+func (w WorkerConfig) Addr() string {
+	return fmt.Sprintf("%s:%d", w.Host, w.Port)
+}
+
+type SchedulerConfig struct {
+	Host string
+	Port int
+}
+
+func (s SchedulerConfig) Addr() string {
+	return fmt.Sprintf("%s:%d", s.Host, s.Port)
+}
+
 type MailConfig struct {
 	Driver string
 	From   string
 	SMTP   SMTPConfig
+}
+
+const (
+	MailDriverLog  = "log"
+	MailDriverSMTP = "smtp"
+)
+
+type AppConfig struct {
+	PublicURL string
 }
 
 type SMTPConfig struct {
@@ -98,10 +118,9 @@ type SMTPConfig struct {
 	Password string
 }
 
-// CacheConfig configures the read-through cache (backed by Redis).
-type CacheConfig struct {
-	Enabled bool
-	TTL     time.Duration
+// An empty DSN turns error reporting off.
+type ErrorTrackingConfig struct {
+	DSN string
 }
 
 func (h HTTPConfig) Addr() string {
@@ -119,7 +138,6 @@ type DBConfig struct {
 	MinConns int32
 }
 
-// DSN builds a pgx-compatible PostgreSQL connection string.
 func (d DBConfig) DSN() string {
 	u := url.URL{
 		Scheme: "postgres",
@@ -155,8 +173,6 @@ type CORSConfig struct {
 
 func (c Config) IsProduction() bool { return c.Env == "production" }
 
-// Load reads configuration from the environment. It optionally loads a .env
-// file first (ignored if absent) and validates required values.
 func Load() (Config, error) {
 	_ = godotenv.Load()
 
@@ -172,7 +188,7 @@ func Load() (Config, error) {
 			WriteTimeout:    getenvDuration("HTTP_WRITE_TIMEOUT", 15*time.Second),
 			ShutdownTimeout: getenvDuration("HTTP_SHUTDOWN_TIMEOUT", 15*time.Second),
 			RequestTimeout:  getenvDuration("HTTP_REQUEST_TIMEOUT", 15*time.Second),
-			MaxBodyBytes:    getenvInt64("HTTP_MAX_BODY_BYTES", 1<<20), // 1 MiB
+			MaxBodyBytes:    getenvInt64("HTTP_MAX_BODY_BYTES", 1<<20),
 		},
 		DB: DBConfig{
 			Host:     getenv("DB_HOST", "localhost"),
@@ -204,6 +220,10 @@ func Load() (Config, error) {
 			RPS:     getenvFloat("RATE_LIMIT_RPS", 20),
 			Burst:   getenvInt("RATE_LIMIT_BURST", 40),
 		},
+		Proxies: TrustedProxiesConfig{
+			CIDRs:    getenvCSV("TRUSTED_PROXIES"),
+			Platform: getenv("TRUSTED_PLATFORM", ""),
+		},
 		Metrics: MetricsConfig{
 			Enabled: getenvBool("METRICS_ENABLED", false),
 		},
@@ -213,11 +233,18 @@ func Load() (Config, error) {
 			DB:       getenvInt("REDIS_DB", 0),
 		},
 		Jobs: JobsConfig{
-			Enabled:     getenvBool("JOBS_ENABLED", true),
 			Concurrency: getenvInt("JOBS_CONCURRENCY", 10),
 		},
+		Worker: WorkerConfig{
+			Host: getenv("WORKER_HTTP_HOST", "0.0.0.0"),
+			Port: getenvInt("WORKER_HTTP_PORT", 3001),
+		},
+		Scheduler: SchedulerConfig{
+			Host: getenv("SCHEDULER_HTTP_HOST", "0.0.0.0"),
+			Port: getenvInt("SCHEDULER_HTTP_PORT", 3002),
+		},
 		Mail: MailConfig{
-			Driver: getenv("MAIL_DRIVER", "log"),
+			Driver: strings.ToLower(strings.TrimSpace(getenv("MAIL_DRIVER", MailDriverLog))),
 			From:   getenv("MAIL_FROM", "no-reply@goapp.local"),
 			SMTP: SMTPConfig{
 				Host:     getenv("SMTP_HOST", "localhost"),
@@ -226,9 +253,11 @@ func Load() (Config, error) {
 				Password: os.Getenv("SMTP_PASSWORD"),
 			},
 		},
-		Cache: CacheConfig{
-			Enabled: getenvBool("CACHE_ENABLED", true),
-			TTL:     getenvDuration("CACHE_TTL", 60*time.Second),
+		App: AppConfig{
+			PublicURL: getenv("APP_PUBLIC_URL", "http://localhost:4200"),
+		},
+		ErrorTracking: ErrorTrackingConfig{
+			DSN: strings.TrimSpace(os.Getenv("SENTRY_DSN")),
 		},
 	}
 
@@ -242,18 +271,72 @@ func (c Config) validate() error {
 	if c.JWT.AccessSecret == "" || c.JWT.RefreshSecret == "" {
 		return fmt.Errorf("JWT_ACCESS_SECRET and JWT_REFRESH_SECRET are required")
 	}
+	if err := validatePublicURL(c.App.PublicURL, c.IsProduction()); err != nil {
+		return fmt.Errorf("APP_PUBLIC_URL: %w", err)
+	}
+	// A zero rate would not mean "unlimited"; it would mean the bucket never
+	// refills, locking every caller out for good once the burst is spent.
+	if c.RateLimit.Enabled {
+		if c.RateLimit.RPS <= 0 {
+			return fmt.Errorf("RATE_LIMIT_RPS must be greater than 0")
+		}
+		if c.RateLimit.Burst < 1 {
+			return fmt.Errorf("RATE_LIMIT_BURST must be at least 1")
+		}
+	}
+	if c.Mail.Driver != MailDriverLog && c.Mail.Driver != MailDriverSMTP {
+		return fmt.Errorf("MAIL_DRIVER must be %q or %q", MailDriverLog, MailDriverSMTP)
+	}
 	if c.IsProduction() {
 		if len(c.JWT.AccessSecret) < 32 || len(c.JWT.RefreshSecret) < 32 {
 			return fmt.Errorf("JWT secrets must be at least 32 bytes in production")
 		}
+		if isPlaceholderSecret(c.JWT.AccessSecret) || isPlaceholderSecret(c.JWT.RefreshSecret) {
+			return fmt.Errorf("JWT secrets still hold the change-me placeholders from .env.example")
+		}
 		if !c.Cookie.Secure {
 			return fmt.Errorf("COOKIE_SECURE must be true in production")
+		}
+		// The log driver only prints messages, so password reset links would
+		// end up in the logs instead of the user's inbox.
+		if c.Mail.Driver != MailDriverSMTP {
+			return fmt.Errorf("MAIL_DRIVER must be %q in production", MailDriverSMTP)
+		}
+		if err := validateMailFrom(c.Mail.From); err != nil {
+			return fmt.Errorf("MAIL_FROM: %w", err)
 		}
 	}
 	return nil
 }
 
-// ── env helpers ──────────────────────────────────────────────────────────────
+func isPlaceholderSecret(secret string) bool {
+	return strings.HasPrefix(strings.ToLower(secret), "change-me")
+}
+
+func validateMailFrom(raw string) error {
+	address, err := mail.ParseAddress(raw)
+	if err != nil {
+		return fmt.Errorf("must be an email address")
+	}
+	if strings.HasSuffix(strings.ToLower(address.Address), ".local") {
+		return fmt.Errorf("must use a real domain in production, not %q", address.Address)
+	}
+	return nil
+}
+
+func validatePublicURL(raw string, requireHTTPS bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("must be an absolute URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("must use http or https")
+	}
+	if requireHTTPS && u.Scheme != "https" {
+		return fmt.Errorf("must use https in production")
+	}
+	return nil
+}
 
 func getenv(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok && v != "" {

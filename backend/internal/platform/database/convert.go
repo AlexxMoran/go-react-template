@@ -6,7 +6,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// TimeOrZero unwraps a nullable timestamp into a time.Time (zero if NULL).
 func TimeOrZero(t pgtype.Timestamptz) time.Time {
 	if !t.Valid {
 		return time.Time{}
@@ -14,7 +13,6 @@ func TimeOrZero(t pgtype.Timestamptz) time.Time {
 	return t.Time
 }
 
-// TimePtr unwraps a nullable timestamp into a *time.Time (nil if NULL).
 func TimePtr(t pgtype.Timestamptz) *time.Time {
 	if !t.Valid {
 		return nil
@@ -23,36 +21,122 @@ func TimePtr(t pgtype.Timestamptz) *time.Time {
 	return &v
 }
 
-// Timestamptz wraps a time.Time as a non-null pgtype value.
 func Timestamptz(t time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: t, Valid: true}
 }
 
-// TimestamptzPtr wraps a *time.Time, producing a NULL value when nil.
-func TimestamptzPtr(t *time.Time) pgtype.Timestamptz {
+func TimestamptzOrNull(t *time.Time) pgtype.Timestamptz {
 	if t == nil {
 		return pgtype.Timestamptz{}
 	}
 	return pgtype.Timestamptz{Time: *t, Valid: true}
 }
 
-// Text wraps a string as a non-null pgtype.Text.
 func Text(s string) pgtype.Text {
 	return pgtype.Text{String: s, Valid: true}
 }
 
-// TextPtr wraps a *string, producing a NULL value when nil.
-func TextPtr(s *string) pgtype.Text {
-	if s == nil {
-		return pgtype.Text{}
+func TextOrEmpty(s pgtype.Text) string {
+	if !s.Valid {
+		return ""
 	}
-	return pgtype.Text{String: *s, Valid: true}
+	return s.String
 }
 
-// Int8Ptr wraps a *int64, producing a NULL value when nil.
+func Float8OrNil(v pgtype.Float8) *float64 {
+	if !v.Valid {
+		return nil
+	}
+	f := v.Float64
+	return &f
+}
+
+func Float8Ptr(v *float64) pgtype.Float8 {
+	if v == nil {
+		return pgtype.Float8{}
+	}
+	return pgtype.Float8{Float64: *v, Valid: true}
+}
+
+func Int2OrNil(v pgtype.Int2) *int16 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int16
+	return &n
+}
+
+func Int2Ptr(v *int16) pgtype.Int2 {
+	if v == nil {
+		return pgtype.Int2{}
+	}
+	return pgtype.Int2{Int16: *v, Valid: true}
+}
+
+func Int4(v int32) pgtype.Int4 {
+	return pgtype.Int4{Int32: v, Valid: true}
+}
+
+func Int4OrNil(v pgtype.Int4) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int32)
+	return &n
+}
+
+func Int8OrNil(v pgtype.Int8) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int64
+	return &n
+}
+
 func Int8Ptr(n *int64) pgtype.Int8 {
 	if n == nil {
 		return pgtype.Int8{}
 	}
 	return pgtype.Int8{Int64: *n, Valid: true}
+}
+
+func Date(value time.Time) pgtype.Date {
+	return pgtype.Date{Time: value, Valid: true}
+}
+
+func DateOrZero(value pgtype.Date) time.Time {
+	if !value.Valid {
+		return time.Time{}
+	}
+	return value.Time
+}
+
+func Int32OrNil(v pgtype.Int4) *int32 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int32
+	return &n
+}
+
+func Int32Ptr(n *int32) pgtype.Int4 {
+	if n == nil {
+		return pgtype.Int4{}
+	}
+	return pgtype.Int4{Int32: *n, Valid: true}
+}
+
+func IntPtr(n *int) pgtype.Int4 {
+	if n == nil {
+		return pgtype.Int4{}
+	}
+	return pgtype.Int4{Int32: int32(*n), Valid: true}
+}
+
+func DateOrNil(value pgtype.Date) *time.Time {
+	if !value.Valid {
+		return nil
+	}
+	v := value.Time
+	return &v
 }

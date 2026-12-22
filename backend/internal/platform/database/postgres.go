@@ -1,6 +1,3 @@
-// Package database wires the PostgreSQL connection pool (pgx/v5) used by the
-// sqlc-generated queries. The pool is created once at startup and injected into
-// repositories and operation gateways.
 package database
 
 import (
@@ -13,7 +10,6 @@ import (
 	"github.com/yourorg/goapp/internal/platform/config"
 )
 
-// Connect opens a pgx connection pool and verifies connectivity with a ping.
 func Connect(ctx context.Context, cfg config.DBConfig) (*pgxpool.Pool, error) {
 	poolCfg, err := pgxpool.ParseConfig(cfg.DSN())
 	if err != nil {

@@ -1,33 +1,54 @@
 package httpx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/yourorg/goapp/pkg/apperror"
+	"github.com/yourorg/goapp/internal/apperror"
 )
 
-func TestPaginationAppliesDefaultsAndBounds(t *testing.T) {
-	c, _ := testContext("GET", "/items?skip=-10&limit=1000")
+func TestLimitCapsAtMaximum(t *testing.T) {
+	c, _ := testContext("/items?limit=1000")
 
-	skip, limit := Pagination(c)
+	limit := Limit(c)
 
-	if skip != 0 {
-		t.Fatalf("skip = %d, want 0", skip)
-	}
 	if limit != maxLimit {
 		t.Fatalf("limit = %d, want maxLimit %d", limit, maxLimit)
 	}
 }
 
+func TestPathInt64ParsesRouteParameter(t *testing.T) {
+	c, _ := testContext("/cars/42")
+	c.Params = gin.Params{{Key: "carId", Value: "42"}}
+
+	id, err := PathInt64(c, "carId", "Invalid car id")
+	if err != nil || id != 42 {
+		t.Fatalf("PathInt64() = %d, %v; want 42, nil", id, err)
+	}
+}
+
+func TestPathInt64ReturnsControlledErrorForInvalidValue(t *testing.T) {
+	c, _ := testContext("/cars/nope")
+	c.Params = gin.Params{{Key: "carId", Value: "nope"}}
+
+	_, err := PathInt64(c, "carId", "Invalid car id")
+	appErr, ok := apperror.As(err)
+	if !ok || appErr.MessageKey != "invalid_id" {
+		t.Fatalf("error = %v, want invalid_id application error", err)
+	}
+}
+
 func TestWriteErrorUsesStandardEnvelope(t *testing.T) {
-	c, rec := testContext("GET", "/items")
+	c, rec := testContext("/items")
 
 	WriteError(c, slog.Default(), apperror.Validation("Validation failed", map[string]string{
 		"title": "is required",
@@ -52,10 +73,72 @@ func TestWriteErrorUsesStandardEnvelope(t *testing.T) {
 	}
 }
 
-func testContext(method, target string) (*gin.Context, *httptest.ResponseRecorder) {
+func TestWriteErrorLogsUnexpectedErrorWithRequestContext(t *testing.T) {
+	c, _ := testContext("/items")
+	SetRequestID(c, "request-123")
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	SetRequestLogger(c, logger)
+
+	WriteError(c, logger, errors.New("database unavailable"))
+
+	var entry map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatalf("decode log: %v", err)
+	}
+	if entry["event"] != "request_failed" || entry["request_id"] != "request-123" {
+		t.Fatalf("log entry = %#v, want request failure with request id", entry)
+	}
+	if entry["route"] != "/items" || entry["error.code"] != "internal_error" {
+		t.Fatalf("log entry = %#v, want route and error code", entry)
+	}
+	if entry["error.message"] != "database unavailable" {
+		t.Fatalf("log entry = %#v, want technical error message", entry)
+	}
+}
+
+func TestWriteErrorLevelDependsOnWhyTheRequestFailed(t *testing.T) {
+	tests := []struct {
+		name      string
+		cancel    func(ctx context.Context) (context.Context, context.CancelFunc)
+		wantLevel string
+	}{
+		{"client went away", func(ctx context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(ctx)
+			cancel()
+			return ctx, cancel
+		}, "WARN"},
+		{"request ran out of time", func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(ctx, -time.Second)
+		}, "ERROR"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := testContext("/items")
+			ctx, cancel := tc.cancel(c.Request.Context())
+			defer cancel()
+			c.Request = c.Request.WithContext(ctx)
+
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, nil))
+			WriteError(c, logger, ctx.Err())
+
+			var entry map[string]any
+			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+				t.Fatalf("decode log: %v", err)
+			}
+			if entry["level"] != tc.wantLevel {
+				t.Fatalf("level = %v, want %s", entry["level"], tc.wantLevel)
+			}
+		})
+	}
+}
+
+func testContext(target string) (*gin.Context, *httptest.ResponseRecorder) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequestWithContext(context.Background(), method, target, nil)
+	c.Request = httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
 	return c, rec
 }

@@ -1,6 +1,3 @@
-// Package middleware holds cross-cutting Gin middleware that is not tied to a
-// specific domain: request IDs, panic recovery, structured request logging and
-// CORS.
 package middleware
 
 import (
@@ -8,52 +5,45 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/yourorg/goapp/internal/apperror"
 	"github.com/yourorg/goapp/internal/platform/httpx"
-	"github.com/yourorg/goapp/pkg/apperror"
 )
 
-const requestIDKey = "request_id"
-
-// RequestID attaches a stable request id to the Gin context and response.
 func RequestID() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.GetHeader("X-Request-ID")
 		if id == "" {
 			id = newRequestID()
 		}
-		c.Set(requestIDKey, id)
+		httpx.SetRequestID(c, id)
 		c.Header("X-Request-ID", id)
 		c.Next()
 	}
 }
 
-// GetRequestID returns the request id assigned by RequestID.
 func GetRequestID(c *gin.Context) string {
-	if id, ok := c.Get(requestIDKey); ok {
-		if s, ok := id.(string); ok {
-			return s
-		}
-	}
-	return ""
+	return httpx.RequestID(c)
 }
 
-// Recoverer converts a panic in a downstream handler into a logged 500 response
-// instead of crashing the server.
 func Recoverer(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				logger.Error("panic recovered",
+				attrs := append(httpx.RequestAttrs(c),
+					slog.String("event", "panic_recovered"),
+					slog.Int("status", http.StatusInternalServerError),
+					slog.String("error.kind", "panic"),
 					slog.Any("panic", rec),
-					slog.String("path", c.Request.URL.Path),
-					slog.String("request_id", GetRequestID(c)),
+					slog.String("error.stack", string(debug.Stack())),
 				)
-				httpx.WriteError(c, logger, apperror.Internal(nil))
+				httpx.Logger(c, logger).LogAttrs(c.Request.Context(), slog.LevelError, "panic recovered", attrs...)
+				httpx.WriteError(c, nil, apperror.Internal(nil))
 				c.Abort()
 			}
 		}()
@@ -61,26 +51,23 @@ func Recoverer(logger *slog.Logger) gin.HandlerFunc {
 	}
 }
 
-// RequestLogger logs one structured line per request with method, path, status,
-// duration and the request id.
 func RequestLogger(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		httpx.SetRequestLogger(c, logger)
 		start := time.Now()
 
 		c.Next()
 
-		logger.Info("http_request",
-			slog.String("method", c.Request.Method),
-			slog.String("path", c.Request.URL.Path),
+		attrs := append(httpx.RequestAttrs(c),
+			slog.String("event", "http_request"),
 			slog.Int("status", c.Writer.Status()),
-			slog.Int("bytes", c.Writer.Size()),
-			slog.Duration("duration", time.Since(start)),
-			slog.String("request_id", GetRequestID(c)),
+			slog.Int("response_bytes", c.Writer.Size()),
+			slog.Int64("duration_ms", time.Since(start).Milliseconds()),
 		)
+		httpx.Logger(c, logger).LogAttrs(c.Request.Context(), slog.LevelInfo, "http request completed", attrs...)
 	}
 }
 
-// CORS is a minimal CORS middleware driven by an allow-list of origins.
 func CORS(allowedOrigins []string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		origin := c.GetHeader("Origin")
@@ -90,7 +77,8 @@ func CORS(allowedOrigins []string) gin.HandlerFunc {
 			h.Set("Access-Control-Allow-Credentials", "true")
 			h.Set("Vary", "Origin")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID, If-Match")
+			h.Set("Access-Control-Expose-Headers", "ETag")
 		}
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)

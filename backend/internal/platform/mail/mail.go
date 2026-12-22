@@ -1,43 +1,42 @@
-// Package mail is the email transport: a Mailer port plus a couple of
-// implementations. It is pure infrastructure (no business logic) — modules
-// depend on the Mailer interface and the notifications module composes the
-// actual messages. Driver "log" prints emails for local development; "smtp"
-// sends via a server such as Mailpit (locally) or a provider (production).
 package mail
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
+	"net"
 	"net/smtp"
+	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yourorg/goapp/internal/platform/config"
 )
 
-// Message is a single outbound email.
 type Message struct {
 	To      []string
 	Subject string
 	Text    string
+	HTML    string
 }
 
-// Mailer sends email. Implementations must be safe for concurrent use.
 type Mailer interface {
 	Send(ctx context.Context, msg Message) error
 }
 
-// New selects a Mailer from configuration.
 func New(cfg config.MailConfig, logger *slog.Logger) Mailer {
-	if strings.EqualFold(cfg.Driver, "smtp") {
-		return &SMTPMailer{cfg: cfg}
+	if cfg.Driver == config.MailDriverSMTP {
+		return &SMTPMailer{cfg: cfg, timeout: sendTimeout}
 	}
 	return &LogMailer{from: cfg.From, logger: logger}
 }
 
-// LogMailer logs emails instead of sending them — the default for local
-// development and tests.
 type LogMailer struct {
 	from   string
 	logger *slog.Logger
@@ -53,36 +52,113 @@ func (m *LogMailer) Send(_ context.Context, msg Message) error {
 	return nil
 }
 
-// SMTPMailer sends email over SMTP (Mailpit/Mailhog locally, a provider in
-// production). It uses PLAIN auth when a username is configured.
+// net/smtp sets no deadline of its own: a server that accepts the connection
+// and stops answering would hold a worker slot for as long as the job lives.
+const sendTimeout = 30 * time.Second
+
 type SMTPMailer struct {
-	cfg config.MailConfig
+	cfg     config.MailConfig
+	timeout time.Duration
 }
 
-func (m *SMTPMailer) Send(_ context.Context, msg Message) error {
-	addr := fmt.Sprintf("%s:%d", m.cfg.SMTP.Host, m.cfg.SMTP.Port)
+func (m *SMTPMailer) Send(ctx context.Context, msg Message) error {
+	ctx, cancel := context.WithTimeout(ctx, m.timeout)
+	defer cancel()
 
-	var auth smtp.Auth
-	if m.cfg.SMTP.Username != "" {
-		auth = smtp.PlainAuth("", m.cfg.SMTP.Username, m.cfg.SMTP.Password, m.cfg.SMTP.Host)
-	}
-
-	if err := smtp.SendMail(addr, auth, m.cfg.From, msg.To, m.build(msg)); err != nil {
+	if err := m.send(ctx, msg); err != nil {
 		return fmt.Errorf("smtp send: %w", err)
 	}
 	return nil
 }
 
-// build renders a minimal RFC 5322 text/plain message.
+func (m *SMTPMailer) send(ctx context.Context, msg Message) error {
+	host := m.cfg.SMTP.Host
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(m.cfg.SMTP.Port)))
+	if err != nil {
+		return err
+	}
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	defer func() { _ = client.Close() }()
+
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		if err := client.StartTLS(&tls.Config{ServerName: host}); err != nil {
+			return err
+		}
+	}
+	if m.cfg.SMTP.Username != "" {
+		if ok, _ := client.Extension("AUTH"); !ok {
+			return errors.New("server does not support AUTH")
+		}
+		if err := client.Auth(smtp.PlainAuth("", m.cfg.SMTP.Username, m.cfg.SMTP.Password, host)); err != nil {
+			return err
+		}
+	}
+	if err := client.Mail(m.cfg.From); err != nil {
+		return err
+	}
+	for _, recipient := range msg.To {
+		if err := client.Rcpt(recipient); err != nil {
+			return err
+		}
+	}
+	data, err := client.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := data.Write(m.build(msg)); err != nil {
+		return err
+	}
+	if err := data.Close(); err != nil {
+		return err
+	}
+	_ = client.Quit()
+	return nil
+}
+
 func (m *SMTPMailer) build(msg Message) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", m.cfg.From)
 	fmt.Fprintf(&b, "To: %s\r\n", strings.Join(msg.To, ", "))
-	fmt.Fprintf(&b, "Subject: %s\r\n", msg.Subject)
+	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", msg.Subject))
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
 	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: text/plain; charset=\"utf-8\"\r\n")
+	if msg.HTML == "" {
+		b.WriteString("Content-Type: text/plain; charset=\"utf-8\"\r\n")
+		b.WriteString("\r\n")
+		b.WriteString(msg.Text)
+		return []byte(b.String())
+	}
+
+	var body strings.Builder
+	parts := multipart.NewWriter(&body)
+	writePart(parts, "text/plain", msg.Text)
+	writePart(parts, "text/html", msg.HTML)
+	_ = parts.Close()
+	fmt.Fprintf(&b, "Content-Type: %s\r\n", mime.FormatMediaType("multipart/alternative", map[string]string{"boundary": parts.Boundary()}))
 	b.WriteString("\r\n")
-	b.WriteString(msg.Text)
+	b.WriteString(body.String())
 	return []byte(b.String())
+}
+
+func writePart(parts *multipart.Writer, contentType, content string) {
+	part, _ := parts.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {contentType + "; charset=\"utf-8\""},
+		"Content-Transfer-Encoding": {"quoted-printable"},
+	})
+	encoder := quotedprintable.NewWriter(part)
+	_, _ = encoder.Write([]byte(content))
+	_ = encoder.Close()
 }

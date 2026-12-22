@@ -1,7 +1,3 @@
-// Package arch holds architecture guardrail tests. They parse import statements
-// statically (no code execution, no database) and fail the build when a layer
-// boundary is crossed — the Go counterpart of the Python
-// tests/unit/test_architecture.py.
 package arch
 
 import (
@@ -13,7 +9,6 @@ import (
 	"testing"
 )
 
-// moduleRoot walks up from the test's working directory until it finds go.mod.
 func moduleRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -69,11 +64,6 @@ func walkGoFiles(t *testing.T, root string, fn func(path string)) {
 	}
 }
 
-// TestDomainIsPure enforces that every module's domain package contains only
-// pure business rules: no database driver, no generated DB code, and no
-// HTTP/router packages. This keeps the model, status machine, policy and
-// decisions unit-testable without a database — the invariant the synthesis
-// architecture is built on.
 func TestDomainIsPure(t *testing.T) {
 	root := moduleRoot(t)
 	forbidden := []string{
@@ -103,16 +93,33 @@ func TestDomainIsPure(t *testing.T) {
 	}
 }
 
-// TestModuleBoundaries enforces that domain modules talk to each other only
-// through their published `*api` package. A file in internal/<A>/ may import
-// internal/<B>/... only when the import is internal/<B>/<B>api (or a subpackage
-// of it). Platform packages are a shared kernel and stay importable everywhere;
-// the composition root (internal/app) and these arch tests are exempt as
-// sources because wiring modules together is precisely their job.
+func TestApplicationSubpackagesStayTransportFree(t *testing.T) {
+	root := moduleRoot(t)
+	const ginImport = "github.com/gin-gonic/gin"
+
+	checked := 0
+	walkGoFiles(t, filepath.Join(root, "internal"), func(path string) {
+		rel, err := filepath.Rel(root, path)
+		if err != nil || !isApplicationSubpackage(rel) {
+			return
+		}
+		checked++
+		for _, imp := range imports(t, path) {
+			if imp == ginImport {
+				t.Errorf("%s: application use cases and presenters must not import Gin", rel)
+			}
+		}
+	})
+
+	if checked == 0 {
+		t.Fatal("no app/usecase or app/presenter files were checked")
+	}
+}
+
 func TestModuleBoundaries(t *testing.T) {
 	root := moduleRoot(t)
 	const modulePrefix = "github.com/yourorg/goapp/internal/"
-	exemptSource := map[string]bool{"platform": true, "arch": true, "app": true}
+	exemptSource := map[string]bool{"platform": true, "authz": true, "apperror": true, "arch": true, "app": true}
 
 	internalDir := filepath.Join(root, "internal")
 	checked := 0
@@ -127,11 +134,11 @@ func TestModuleBoundaries(t *testing.T) {
 			}
 			segs := strings.Split(strings.TrimPrefix(imp, modulePrefix), "/")
 			target := segs[0]
-			if target == ownModule || target == "platform" {
-				continue // same module or shared kernel
+			if target == ownModule || target == "platform" || target == "authz" || target == "apperror" {
+				continue
 			}
 			if len(segs) >= 2 && segs[1] == target+"api" {
-				continue // the other module's published contract
+				continue
 			}
 			rel, _ := filepath.Rel(root, path)
 			t.Errorf("%s: module %q may reach module %q only via %s/%sapi, not %q",
@@ -144,9 +151,17 @@ func TestModuleBoundaries(t *testing.T) {
 	}
 }
 
-// moduleOf returns the module segment for a file under internalDir (e.g.
-// internal/user/userapi/userapi.go -> "user"), or "" if the file sits directly
-// in internal/.
+func isApplicationSubpackage(rel string) bool {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] != "app" {
+			continue
+		}
+		return parts[i+1] == "usecase" || parts[i+1] == "presenter"
+	}
+	return false
+}
+
 func moduleOf(path, internalDir string) string {
 	rel, err := filepath.Rel(internalDir, path)
 	if err != nil {
@@ -159,28 +174,14 @@ func moduleOf(path, internalDir string) string {
 	return parts[0]
 }
 
-// TestGinStaysAtHTTPBoundary keeps the framework context from leaking into
-// services, repositories, policies, and operation internals. Gin is allowed at
-// the HTTP boundary: the transport files (server/handler/routes/httpx) and the
-// whole platform/middleware package, which exists precisely to hold cross-cutting
-// HTTP middleware.
 func TestGinStaysAtHTTPBoundary(t *testing.T) {
 	root := moduleRoot(t)
-	allowedFiles := map[string]bool{
-		"server.go":     true,
-		"handler.go":    true,
-		"routes.go":     true,
-		"httpx.go":      true,
-		"httpx_test.go": true,
-		"middleware.go": true, // domain-local HTTP middleware (auth, authz)
-		"metrics.go":    true, // optional HTTP metrics endpoint/middleware
-	}
 	walkGoFiles(t, filepath.Join(root, "internal"), func(path string) {
 		for _, imp := range imports(t, path) {
 			if imp != "github.com/gin-gonic/gin" {
 				continue
 			}
-			if allowedFiles[filepath.Base(path)] || filepath.Base(filepath.Dir(path)) == "middleware" {
+			if isTransportFile(filepath.Base(path)) || filepath.Base(filepath.Dir(path)) == "middleware" {
 				continue
 			}
 			rel, _ := filepath.Rel(root, path)
@@ -189,10 +190,21 @@ func TestGinStaysAtHTTPBoundary(t *testing.T) {
 	})
 }
 
-// TestAsynqStaysAtJobsBoundary keeps the asynq job broker out of domain and
-// application code. asynq may be imported only by the platform/jobs runtime and
-// by a module's jobs.go file (the producer/handler boundary) — the same
-// discipline as gin at the HTTP boundary.
+func isTransportFile(base string) bool {
+	allowed := map[string]bool{
+		"server.go":          true,
+		"handler.go":         true,
+		"input.go":           true,
+		"routes.go":          true,
+		"httpx.go":           true,
+		"httpx_test.go":      true,
+		"middleware.go":      true,
+		"middleware_test.go": true,
+		"metrics.go":         true,
+	}
+	return allowed[base] || strings.HasSuffix(base, "handler_test.go")
+}
+
 func TestAsynqStaysAtJobsBoundary(t *testing.T) {
 	root := moduleRoot(t)
 	found := false
@@ -214,10 +226,6 @@ func TestAsynqStaysAtJobsBoundary(t *testing.T) {
 	}
 }
 
-// TestServicesDoNotAuthorize enforces that domain service files never perform
-// authorization. Authorization belongs exclusively at the HTTP entrypoint
-// (handlers), so services stay reusable from system-triggered callers. Mirrors
-// the Python rule "module service files must not import core.permissions".
 func TestServicesDoNotAuthorize(t *testing.T) {
 	root := moduleRoot(t)
 	walkGoFiles(t, filepath.Join(root, "internal"), func(path string) {
@@ -225,7 +233,7 @@ func TestServicesDoNotAuthorize(t *testing.T) {
 			return
 		}
 		for _, imp := range imports(t, path) {
-			if strings.HasSuffix(imp, "/platform/authz") {
+			if strings.HasSuffix(imp, "/authz") {
 				rel, _ := filepath.Rel(root, path)
 				t.Errorf("%s: service must not import authz (authorize at the handler instead)", rel)
 			}

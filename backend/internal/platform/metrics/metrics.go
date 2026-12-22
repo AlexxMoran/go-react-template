@@ -1,9 +1,3 @@
-// Package metrics provides a tiny Prometheus-compatible metrics hook.
-//
-// The template keeps this deliberately small: it exposes HTTP request counters
-// and duration totals when METRICS_ENABLED=true. Production services can replace
-// or extend this package with a full observability stack without touching
-// handlers or domain code.
 package metrics
 
 import (
@@ -96,22 +90,22 @@ func (r *Registry) Prometheus() string {
 	})
 
 	var b strings.Builder
-	b.WriteString("# HELP goapp_http_requests_total Total HTTP requests handled by route.\n")
-	b.WriteString("# TYPE goapp_http_requests_total counter\n")
+	b.WriteString("# HELP http_requests_total Total HTTP requests handled by route.\n")
+	b.WriteString("# TYPE http_requests_total counter\n")
 	for _, row := range rows {
-		fmt.Fprintf(&b, "goapp_http_requests_total{%s} %d\n", labels(row.Key), row.Stats.Count)
+		fmt.Fprintf(&b, "http_requests_total{%s} %d\n", labels(row.Key), row.Stats.Count)
 	}
 
-	b.WriteString("# HELP goapp_http_request_duration_seconds_sum Total HTTP request duration by route.\n")
-	b.WriteString("# TYPE goapp_http_request_duration_seconds_sum counter\n")
+	b.WriteString("# HELP http_request_duration_seconds_sum Total HTTP request duration by route.\n")
+	b.WriteString("# TYPE http_request_duration_seconds_sum counter\n")
 	for _, row := range rows {
-		fmt.Fprintf(&b, "goapp_http_request_duration_seconds_sum{%s} %.6f\n", labels(row.Key), row.Stats.DurationSum)
+		fmt.Fprintf(&b, "http_request_duration_seconds_sum{%s} %.6f\n", labels(row.Key), row.Stats.DurationSum)
 	}
 
-	b.WriteString("# HELP goapp_http_request_duration_seconds_count Total HTTP request duration observations by route.\n")
-	b.WriteString("# TYPE goapp_http_request_duration_seconds_count counter\n")
+	b.WriteString("# HELP http_request_duration_seconds_count Total HTTP request duration observations by route.\n")
+	b.WriteString("# TYPE http_request_duration_seconds_count counter\n")
 	for _, row := range rows {
-		fmt.Fprintf(&b, "goapp_http_request_duration_seconds_count{%s} %d\n", labels(row.Key), row.Stats.Count)
+		fmt.Fprintf(&b, "http_request_duration_seconds_count{%s} %d\n", labels(row.Key), row.Stats.Count)
 	}
 
 	return b.String()

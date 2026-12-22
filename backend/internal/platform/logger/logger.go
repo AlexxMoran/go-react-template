@@ -1,5 +1,3 @@
-// Package logger builds the application's structured logger (stdlib log/slog).
-// Text output in development for readability, JSON in production for ingestion.
 package logger
 
 import (
@@ -8,7 +6,6 @@ import (
 	"strings"
 )
 
-// New returns a configured *slog.Logger.
 func New(env, level string) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: parseLevel(level)}
 

@@ -1,58 +1,105 @@
-// Package httpx holds transport-level helpers shared by every HTTP handler:
-// JSON encode/decode with validation, the standard response envelopes
-// (DataResponse / PaginatedResponse), error rendering, and pagination parsing.
-//
-// These mirror the Python backend's core/schemas/base.py envelopes and the
-// centralized exception handlers.
 package httpx
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/yourorg/goapp/pkg/apperror"
+	"github.com/yourorg/goapp/internal/apperror"
+	"github.com/yourorg/goapp/internal/authz"
 )
 
 const (
 	defaultLimit = 10
 	maxLimit     = 100
+
+	requestIDKey = "request_id"
+	loggerKey    = "request_logger"
 )
 
-// Validator is implemented by request DTOs that can self-validate. Valid returns
-// a map of field -> message; an empty map means the input is valid.
+func SetRequestID(c *gin.Context, id string) {
+	c.Set(requestIDKey, id)
+}
+
+func RequestID(c *gin.Context) string {
+	return c.GetString(requestIDKey)
+}
+
+func SetRequestLogger(c *gin.Context, logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	c.Set(loggerKey, logger.With(slog.String("request_id", RequestID(c))))
+}
+
+func Logger(c *gin.Context, fallback *slog.Logger) *slog.Logger {
+	if logger, ok := c.Get(loggerKey); ok {
+		if scoped, ok := logger.(*slog.Logger); ok {
+			return scoped
+		}
+	}
+	if fallback == nil {
+		return nil
+	}
+	return fallback.With(slog.String("request_id", RequestID(c)))
+}
+
+func RequestAttrs(c *gin.Context) []slog.Attr {
+	attrs := []slog.Attr{
+		slog.String("method", c.Request.Method),
+		slog.String("route", Route(c)),
+	}
+	if actor, ok := authz.ActorFrom(c.Request.Context()); ok {
+		attrs = append(attrs, slog.Int64("user_id", actor.ID))
+	}
+	return attrs
+}
+
+func Route(c *gin.Context) string {
+	if route := c.FullPath(); route != "" {
+		return route
+	}
+	return c.Request.URL.Path
+}
+
 type Validator interface {
 	Valid(ctx context.Context) map[string]string
 }
 
-// DataResponse is the envelope for a single resource.
 type DataResponse[T any] struct {
 	Data T `json:"data"`
 }
 
-// PaginatedResponse is the envelope for a list of resources with paging metadata.
-type PaginatedResponse[T any] struct {
-	Data          []T   `json:"data"`
-	Skip          int   `json:"skip"`
-	Limit         int   `json:"limit"`
-	FilteredCount int64 `json:"filtered_count"`
-	TotalCount    int64 `json:"total_count"`
+type CursorPage[T any] struct {
+	Data       []T    `json:"data"`
+	NextCursor string `json:"next_cursor,omitempty"`
+	TotalCount int64  `json:"total_count"`
 }
 
-// Data writes a 1xx-2xx single-resource response.
 func Data[T any](c *gin.Context, status int, data T) {
 	JSON(c, status, DataResponse[T]{Data: data})
 }
 
-// JSON serializes v as JSON with the given status code.
 func JSON(c *gin.Context, status int, v any) {
 	c.JSON(status, v)
 }
 
-// Decode parses the JSON request body into T.
+// DecodeOptional treats a request without a body as the zero value, whether the
+// client sent no length or a chunked empty stream; malformed JSON still fails.
+func DecodeOptional[T any](c *gin.Context) (T, error) {
+	var v T
+	if err := c.ShouldBindJSON(&v); err != nil && !errors.Is(err, io.EOF) {
+		return v, apperror.BadRequest("invalid_body", "Request body is not valid JSON")
+	}
+	return v, nil
+}
+
 func Decode[T any](c *gin.Context) (T, error) {
 	var v T
 	if err := c.ShouldBindJSON(&v); err != nil {
@@ -61,7 +108,6 @@ func Decode[T any](c *gin.Context) (T, error) {
 	return v, nil
 }
 
-// DecodeValid parses the JSON body into T and runs its Valid method.
 func DecodeValid[T Validator](c *gin.Context) (T, error) {
 	v, err := Decode[T](c)
 	if err != nil {
@@ -73,47 +119,72 @@ func DecodeValid[T Validator](c *gin.Context) (T, error) {
 	return v, nil
 }
 
+func PathInt64(c *gin.Context, name, invalidMessage string) (int64, error) {
+	id, err := strconv.ParseInt(c.Param(name), 10, 64)
+	if err != nil {
+		return 0, apperror.BadRequest("invalid_id", invalidMessage)
+	}
+	return id, nil
+}
+
 type errorEnvelope struct {
 	Error errorBody `json:"error"`
 }
 
 type errorBody struct {
+	Details    map[string]any    `json:"details,omitempty"`
 	Message    string            `json:"message"`
 	MessageKey string            `json:"message_key"`
 	Fields     map[string]string `json:"fields,omitempty"`
 }
 
-// WriteError renders err as a JSON error envelope. Non-apperror errors are
-// treated as internal (500) and their detail is logged but never leaked.
 func WriteError(c *gin.Context, logger *slog.Logger, err error) {
 	appErr, ok := apperror.As(err)
 	if !ok {
 		appErr = apperror.Internal(err)
 	}
 	if appErr.Status >= http.StatusInternalServerError && logger != nil {
-		logger.Error("request failed", slog.String("message_key", appErr.MessageKey), slog.Any("err", appErr.Err))
+		attrs := append(RequestAttrs(c),
+			slog.String("event", "request_failed"),
+			slog.Int("status", appErr.Status),
+			slog.String("error.code", appErr.MessageKey),
+			slog.String("error.kind", errorKind(appErr.Err)),
+		)
+		if appErr.Err != nil {
+			attrs = append(attrs, slog.String("error.message", appErr.Err.Error()))
+		}
+		Logger(c, logger).LogAttrs(c.Request.Context(), failureLevel(c), "request failed", attrs...)
 	}
 	JSON(c, appErr.Status, errorEnvelope{Error: errorBody{
 		Message:    appErr.Message,
 		MessageKey: appErr.MessageKey,
 		Fields:     appErr.Fields,
+		Details:    appErr.Details,
 	}})
 }
 
-// Pagination extracts skip/limit query parameters with sane bounds.
-func Pagination(c *gin.Context) (skip, limit int) {
-	skip = atoiDefault(c.Query("skip"), 0)
-	if skip < 0 {
-		skip = 0
+// A request whose client went away fails on its cancelled context, and nothing
+// is broken; a request that ran out of time is still an error.
+func failureLevel(c *gin.Context) slog.Level {
+	if errors.Is(c.Request.Context().Err(), context.Canceled) {
+		return slog.LevelWarn
 	}
-	limit = atoiDefault(c.Query("limit"), defaultLimit)
+	return slog.LevelError
+}
+
+func errorKind(err error) string {
+	if err == nil {
+		return "internal"
+	}
+	return reflect.TypeOf(err).String()
+}
+
+func Limit(c *gin.Context) int {
+	limit := atoiDefault(c.Query("limit"), defaultLimit)
 	if limit <= 0 {
-		limit = defaultLimit
+		return defaultLimit
 	}
-	if limit > maxLimit {
-		limit = maxLimit
-	}
-	return skip, limit
+	return min(limit, maxLimit)
 }
 
 func atoiDefault(s string, fallback int) int {

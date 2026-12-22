@@ -1,23 +1,24 @@
 package auth
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/yourorg/goapp/internal/platform/authz"
+	"github.com/yourorg/goapp/internal/apperror"
+	"github.com/yourorg/goapp/internal/authz"
 	"github.com/yourorg/goapp/internal/platform/httpx"
-	"github.com/yourorg/goapp/pkg/apperror"
 )
 
-// Authenticate parses an optional bearer access token and, when valid, stores
-// the resulting Actor in the request context. A missing token is allowed (the
-// request proceeds anonymously); a malformed or invalid token is rejected.
-//
-// This is the counterpart to FastAPI's `current_user_or_none`. Routes that
-// require an authenticated user additionally apply authz.RequireAuth.
-func Authenticate(jwtm *JWTManager, logger *slog.Logger) gin.HandlerFunc {
+type ActiveUsers interface {
+	IsActive(ctx context.Context, id int64) (bool, error)
+}
+
+// Authenticate checks the account on every request, so deleting or
+// deactivating it ends access at once instead of when the access token expires.
+func Authenticate(jwtm *JWTManager, users ActiveUsers, logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
 		if header == "" {
@@ -39,6 +40,17 @@ func Authenticate(jwtm *JWTManager, logger *slog.Logger) gin.HandlerFunc {
 		actor, err := claims.Actor()
 		if err != nil {
 			httpx.WriteError(c, logger, err)
+			c.Abort()
+			return
+		}
+		active, err := users.IsActive(c.Request.Context(), actor.ID)
+		if err != nil {
+			httpx.WriteError(c, logger, err)
+			c.Abort()
+			return
+		}
+		if !active {
+			httpx.WriteError(c, logger, apperror.Unauthorized("invalid_token", "Account is inactive"))
 			c.Abort()
 			return
 		}

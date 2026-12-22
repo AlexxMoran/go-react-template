@@ -11,15 +11,11 @@ import (
 	"time"
 
 	"github.com/yourorg/goapp/internal/app"
-	"github.com/yourorg/goapp/internal/notifications"
-	"github.com/yourorg/goapp/internal/platform/cache"
 	"github.com/yourorg/goapp/internal/platform/config"
 	"github.com/yourorg/goapp/internal/platform/jobs"
 	"github.com/yourorg/goapp/internal/platform/logger"
 )
 
-// newTestServer builds the full HTTP handler (all middleware + routes) over the
-// suite's live database.
 func newTestServer() http.Handler {
 	cfg := config.Config{
 		Env: "test",
@@ -36,11 +32,9 @@ func newTestServer() http.Handler {
 		},
 		RateLimit: config.RateLimitConfig{Enabled: false},
 		Redis:     config.RedisConfig{Addr: redisAddr},
+		App:       config.AppConfig{PublicURL: "http://localhost:4200"},
 	}
-	// These tests don't register or read cached articles, so a lazy job client
-	// (no dial until enqueue) and a no-op cache are enough.
-	notifier := notifications.NewEnqueuer(jobs.NewClient(cfg.Redis))
-	return app.NewServer(cfg, logger.New("test", "error"), pool, notifier, cache.Nop{})
+	return app.NewServer(cfg, logger.New("test", "error"), pool, jobs.NewClient(cfg.Redis), nil)
 }
 
 func TestServer_HealthLive(t *testing.T) {
@@ -53,8 +47,6 @@ func TestServer_HealthLive(t *testing.T) {
 	}
 }
 
-// TestServer_HealthReady checks that readiness actually probes the database: with
-// a healthy pool it reports 200 and database=ok.
 func TestServer_HealthReady(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/health/ready", nil)
@@ -85,5 +77,8 @@ func TestServer_SecurityHeaders(t *testing.T) {
 	}
 	if got := w.Header().Get("X-Frame-Options"); got != "DENY" {
 		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
+	if got := w.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+		t.Errorf("Referrer-Policy = %q, want strict-origin-when-cross-origin", got)
 	}
 }

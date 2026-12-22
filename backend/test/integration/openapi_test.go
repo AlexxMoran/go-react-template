@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,17 +28,12 @@ func loadSpec(t *testing.T) *openapi3.T {
 	return doc
 }
 
-// TestOpenAPI_SpecIsValid checks the embedded document is a well-formed OpenAPI 3
-// spec (catches typos/broken $refs at build time).
 func TestOpenAPI_SpecIsValid(t *testing.T) {
 	if err := loadSpec(t).Validate(context.Background()); err != nil {
 		t.Fatalf("openapi spec is invalid: %v", err)
 	}
 }
 
-// TestOpenAPI_ResponsesMatchSpec drives the real server and validates each
-// response against the spec. This is the drift guard: if a handler returns a
-// shape the spec doesn't describe (or vice versa), the test fails.
 func TestOpenAPI_ResponsesMatchSpec(t *testing.T) {
 	testsupport.Truncate(t, pool)
 
@@ -50,8 +44,6 @@ func TestOpenAPI_ResponsesMatchSpec(t *testing.T) {
 	}
 	srv := newTestServer()
 
-	// validate runs a request through the server and checks the response body
-	// against the spec, returning the recorder for further assertions.
 	validate := func(method, path, token string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		var reader io.Reader
@@ -90,7 +82,11 @@ func TestOpenAPI_ResponsesMatchSpec(t *testing.T) {
 	}
 
 	validate(http.MethodPost, "/api/auth/register", "",
-		map[string]string{"email": "spec@example.com", "password": "password123", "first_name": "Spec"})
+		map[string]any{"email": "invalid", "password": "short", "first_name": ""})
+	validate(http.MethodPost, "/api/auth/register", "",
+		map[string]any{"email": "spec@example.com", "password": "password123", "first_name": "Spec", "locale": "ru"})
+	validate(http.MethodPost, "/api/auth/register", "",
+		map[string]any{"email": "spec@example.com", "password": "password123", "first_name": "Spec"})
 
 	loginRec := validate(http.MethodPost, "/api/auth/login", "",
 		map[string]string{"email": "spec@example.com", "password": "password123"})
@@ -102,19 +98,7 @@ func TestOpenAPI_ResponsesMatchSpec(t *testing.T) {
 	}
 
 	validate(http.MethodGet, "/api/auth/me", tok.AccessToken, nil)
-	validate(http.MethodGet, "/api/v1/articles/", "", nil)
-
-	createRec := validate(http.MethodPost, "/api/v1/articles/", tok.AccessToken,
-		map[string]string{"title": "Spec article", "content": "body"})
-	var created struct {
-		Data struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil || created.Data.ID == 0 {
-		t.Fatalf("create article: %v (body %s)", err, createRec.Body.String())
-	}
-
-	validate(http.MethodGet, fmt.Sprintf("/api/v1/articles/%d", created.Data.ID), tok.AccessToken, nil)
-	validate(http.MethodGet, "/api/v1/articles/999999", "", nil) // 404 error envelope
+	validate(http.MethodPut, "/api/auth/me/locale", tok.AccessToken, map[string]string{"locale": "ru"})
+	validate(http.MethodPut, "/api/auth/me/locale", tok.AccessToken, map[string]string{"locale": "de"})
+	validate(http.MethodPut, "/api/auth/me/locale", "", map[string]string{"locale": "ru"})
 }

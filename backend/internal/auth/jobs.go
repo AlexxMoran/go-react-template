@@ -2,42 +2,74 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/hibiken/asynq"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/yourorg/goapp/internal/platform/database/gen"
+	"github.com/yourorg/goapp/internal/auth/app/usecase"
 	"github.com/yourorg/goapp/internal/platform/jobs"
 )
 
-// taskPurgeTokens is auth's own maintenance job.
-const taskPurgeTokens = "auth:purge_refresh_tokens" //nolint:gosec // G101: task type name, not a credential
+const (
+	taskPurgeTokens          = "auth:purge_refresh_tokens"
+	taskPasswordResetRequest = "auth:password_reset_request"
+)
+const purgeTokensSchedule = "0 * * * *"
 
-// Notifier is the consumer port auth uses to trigger user-facing notifications
-// without knowing how they are composed or delivered. The notifications module
-// implements it; the composition root injects the implementation. This keeps
-// email/templating out of auth entirely.
-type Notifier interface {
-	NotifyWelcome(ctx context.Context, userID int64, email, firstName string) error
+type passwordResetRequestPayload struct {
+	Email string `json:"email"`
+}
+type JobEnqueuer struct{ client *jobs.Client }
+
+func NewJobEnqueuer(client *jobs.Client) *JobEnqueuer { return &JobEnqueuer{client: client} }
+func (e *JobEnqueuer) EnqueuePasswordResetRequest(ctx context.Context, email string) error {
+	payload, err := json.Marshal(passwordResetRequestPayload{Email: email})
+	if err != nil {
+		return err
+	}
+	return e.client.Enqueue(ctx, asynq.NewTask(taskPasswordResetRequest, payload), asynq.MaxRetry(3))
 }
 
-// RegisterJobs wires auth's background work: a periodic refresh-token purge.
-func RegisterJobs(srv *jobs.Server, pool *pgxpool.Pool, logger *slog.Logger) error {
-	srv.HandleFunc(taskPurgeTokens, handlePurgeTokens(pool, logger))
-
-	// Purge expired/revoked refresh tokens hourly so the table stays bounded.
-	return srv.RegisterPeriodic("@every 1h", asynq.NewTask(taskPurgeTokens, nil))
+func RegisterJobHandlers(worker *jobs.Worker, requestPasswordReset *usecase.RequestPasswordReset, purger usecase.TokenPurger, logger *slog.Logger) {
+	worker.HandleFunc(taskPurgeTokens, handlePurgeTokens(purger, logger))
+	worker.HandleFunc(taskPasswordResetRequest, handlePasswordResetRequest(requestPasswordReset, logger))
 }
 
-func handlePurgeTokens(pool *pgxpool.Pool, logger *slog.Logger) func(context.Context, *asynq.Task) error {
-	return func(ctx context.Context, _ *asynq.Task) error {
-		deleted, err := gen.New(pool).DeleteExpiredRefreshTokens(ctx)
-		if err != nil {
-			return fmt.Errorf("purge refresh tokens: %w", err)
+func RegisterPeriodicJobs(scheduler *jobs.Scheduler) error {
+	return scheduler.RegisterPeriodic(purgeTokensSchedule, asynq.NewTask(taskPurgeTokens, nil))
+}
+
+func handlePasswordResetRequest(requestPasswordReset *usecase.RequestPasswordReset, logger *slog.Logger) func(context.Context, *asynq.Task) error {
+	return func(ctx context.Context, t *asynq.Task) error {
+		var p passwordResetRequestPayload
+		if err := json.Unmarshal(t.Payload(), &p); err != nil {
+			return fmt.Errorf("%w: password reset request payload unmarshal: %w", asynq.SkipRetry, err)
 		}
-		logger.Info("purged refresh tokens", slog.Int64("deleted", deleted))
+		userID, err := requestPasswordReset.Execute(ctx, usecase.RequestPasswordResetCommand{Email: p.Email})
+		if err != nil {
+			var linkErr usecase.PasswordResetLinkError
+			if errors.As(err, &linkErr) {
+				return fmt.Errorf("%w: build password reset url: %w", asynq.SkipRetry, err)
+			}
+			return fmt.Errorf("process password reset request: %w", err)
+		}
+		if userID != 0 {
+			logger.Info("password reset requested", slog.Int64("user_id", userID))
+		}
+		return nil
+	}
+}
+
+func handlePurgeTokens(purger usecase.TokenPurger, logger *slog.Logger) func(context.Context, *asynq.Task) error {
+	return func(ctx context.Context, _ *asynq.Task) error {
+		refresh, reset, err := purger.PurgeExpiredTokens(ctx)
+		if err != nil {
+			return fmt.Errorf("purge auth tokens: %w", err)
+		}
+		logger.Info("purged credential tokens", slog.Int64("refresh_deleted", refresh), slog.Int64("password_reset_deleted", reset))
 		return nil
 	}
 }

@@ -12,8 +12,6 @@ servers:
   - url: /
 tags:
   - name: auth
-  - name: users
-  - name: articles
   - name: health
 
 paths:
@@ -91,6 +89,41 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/ValidationError" }
 
+  /api/auth/password-reset/request:
+    post:
+      tags: [auth]
+      summary: Request a password-reset email
+      description: >
+        Always responds successfully, regardless of whether the email belongs
+        to an account, to prevent account enumeration.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasswordResetRequest" }
+      responses:
+        "204":
+          description: If an active account exists, a password-reset email has been queued.
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /api/auth/password-reset/confirm:
+    post:
+      tags: [auth]
+      summary: Set a new password using a one-time reset token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasswordResetConfirmRequest" }
+      responses:
+        "204":
+          description: Password changed and all existing refresh sessions revoked.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
   /api/auth/refresh:
     post:
       tags: [auth]
@@ -129,6 +162,21 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UserEnvelope" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+    delete:
+      tags: [auth]
+      summary: Permanently delete the current account
+      description: Requires the current password. Revokes every session and erases personal account fields.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeleteAccountRequest" }
+      responses:
+        "204":
+          description: Account deleted; refresh cookie cleared. The access token stops working at once.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
     patch:
       tags: [auth]
       summary: Update the current user's profile
@@ -145,122 +193,45 @@ paths:
               schema: { $ref: "#/components/schemas/UserEnvelope" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
-  /api/v1/users/:
-    get:
-      tags: [users]
-      summary: List users (authenticated directory)
-      parameters:
-        - $ref: "#/components/parameters/Skip"
-        - $ref: "#/components/parameters/Limit"
-      responses:
-        "200":
-          description: A page of users.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/UserListEnvelope" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-
-  /api/v1/articles/:
-    get:
-      tags: [articles]
-      summary: List articles
-      security: []
-      parameters:
-        - $ref: "#/components/parameters/Skip"
-        - $ref: "#/components/parameters/Limit"
-        - name: status
-          in: query
-          schema: { $ref: "#/components/schemas/ArticleStatus" }
-        - name: author_id
-          in: query
-          schema: { type: integer, format: int64 }
-        - name: search
-          in: query
-          schema: { type: string }
-      responses:
-        "200":
-          description: A page of articles.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ArticleListEnvelope" }
-    post:
-      tags: [articles]
-      summary: Create an article
+  /api/auth/me/locale:
+    put:
+      tags: [auth]
+      summary: Save the current user's interface language
+      description: >
+        Stores the language last chosen in the interface. Emails to the user
+        are sent in it.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CreateArticleRequest" }
+            schema: { $ref: "#/components/schemas/UpdateLocaleRequest" }
       responses:
-        "201":
-          description: The created article.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ArticleEnvelope" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "422": { $ref: "#/components/responses/ValidationError" }
-
-  /api/v1/articles/{id}:
-    parameters:
-      - $ref: "#/components/parameters/ArticleId"
-    get:
-      tags: [articles]
-      summary: Get an article
-      security: []
-      responses:
-        "200":
-          description: The article.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ArticleEnvelope" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    patch:
-      tags: [articles]
-      summary: Update an article
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/UpdateArticleRequest" }
-      responses:
-        "200":
-          description: The updated article.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ArticleEnvelope" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    delete:
-      tags: [articles]
-      summary: Delete an article
-      responses:
-        "200":
-          description: Deletion confirmation message.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DataString" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/v1/articles/{id}/publish:
-    parameters:
-      - $ref: "#/components/parameters/ArticleId"
-    post:
-      tags: [articles]
-      summary: Publish a draft article
-      responses:
-        "200":
-          description: The published article.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ArticleEnvelope" }
+        "204":
+          description: Locale saved.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/auth/me/password:
+    post:
+      tags: [auth]
+      summary: Change the current user's password
+      description: >
+        Requires the current password. Revokes every other refresh session and
+        rotates the calling session's refresh cookie, so the current device stays
+        signed in while other devices are signed out.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChangePasswordRequest" }
+      responses:
+        "200":
+          description: A new token pair; the refresh cookie is rotated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/ValidationError" }
 
 components:
@@ -273,21 +244,6 @@ components:
       in: cookie
       name: refresh_token
 
-  parameters:
-    Skip:
-      name: skip
-      in: query
-      schema: { type: integer, minimum: 0, default: 0 }
-    Limit:
-      name: limit
-      in: query
-      schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
-    ArticleId:
-      name: id
-      in: path
-      required: true
-      schema: { type: integer, format: int64 }
-
   schemas:
     Permissions:
       type: object
@@ -296,34 +252,16 @@ components:
 
     User:
       type: object
-      required: [id, email, role, first_name, last_name, is_active, is_verified, created_at]
+      required: [id, email, role, first_name, last_name, locale, is_active, created_at]
       properties:
         id: { type: integer, format: int64 }
         email: { type: string, format: email }
         role: { type: string, enum: [user, admin] }
         first_name: { type: string }
         last_name: { type: string }
+        locale: { $ref: "#/components/schemas/UserLocale" }
         is_active: { type: boolean }
-        is_verified: { type: boolean }
         created_at: { type: string, format: date-time }
-        permissions: { $ref: "#/components/schemas/Permissions" }
-
-    ArticleStatus:
-      type: string
-      enum: [draft, published, archived]
-
-    Article:
-      type: object
-      required: [id, author_id, title, content, status, created_at, updated_at]
-      properties:
-        id: { type: integer, format: int64 }
-        author_id: { type: integer, format: int64 }
-        title: { type: string }
-        content: { type: string }
-        status: { $ref: "#/components/schemas/ArticleStatus" }
-        published_at: { type: string, format: date-time, nullable: true }
-        created_at: { type: string, format: date-time }
-        updated_at: { type: string, format: date-time }
         permissions: { $ref: "#/components/schemas/Permissions" }
 
     TokenResponse:
@@ -335,12 +273,16 @@ components:
 
     RegisterRequest:
       type: object
-      required: [email, password]
+      required: [email, password, first_name]
       properties:
         email: { type: string, format: email }
-        password: { type: string, minLength: 8 }
-        first_name: { type: string }
+        password: { type: string, minLength: 8, maxLength: 32, pattern: '^[!-~]+$', description: 'Latin letters, digits and ASCII symbols, no spaces.' }
+        first_name: { type: string, minLength: 1 }
         last_name: { type: string }
+        locale:
+          allOf:
+            - $ref: "#/components/schemas/UserLocale"
+          description: Interface language at registration. Defaults to "en".
 
     LoginRequest:
       type: object
@@ -349,66 +291,55 @@ components:
         email: { type: string, format: email }
         password: { type: string }
 
+    PasswordResetRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email }
+
+    PasswordResetConfirmRequest:
+      type: object
+      required: [token, password]
+      properties:
+        token: { type: string, minLength: 1 }
+        password: { type: string, minLength: 8, maxLength: 32, pattern: '^[!-~]+$', description: 'Latin letters, digits and ASCII symbols, no spaces.' }
+
     UpdateProfileRequest:
       type: object
+      required: [first_name]
       properties:
-        first_name: { type: string }
+        first_name: { type: string, minLength: 1 }
         last_name: { type: string }
 
-    CreateArticleRequest:
-      type: object
-      required: [title]
-      properties:
-        title: { type: string, maxLength: 200 }
-        content: { type: string }
+    UserLocale:
+      type: string
+      enum: [ru, en]
+      description: Language of emails sent to the user.
 
-    UpdateArticleRequest:
+    UpdateLocaleRequest:
       type: object
-      required: [title]
+      required: [locale]
       properties:
-        title: { type: string, maxLength: 200 }
-        content: { type: string }
+        locale: { $ref: "#/components/schemas/UserLocale" }
 
-    PaginationMeta:
+    DeleteAccountRequest:
       type: object
-      required: [skip, limit, filtered_count, total_count]
+      required: [password]
       properties:
-        skip: { type: integer }
-        limit: { type: integer }
-        filtered_count: { type: integer, format: int64 }
-        total_count: { type: integer, format: int64 }
+        password: { type: string, minLength: 1, maxLength: 72 }
+
+    ChangePasswordRequest:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password: { type: string }
+        new_password: { type: string, minLength: 8, maxLength: 32, pattern: '^[!-~]+$', description: 'Latin letters, digits and ASCII symbols, no spaces.' }
 
     UserEnvelope:
       type: object
       required: [data]
       properties:
         data: { $ref: "#/components/schemas/User" }
-
-    ArticleEnvelope:
-      type: object
-      required: [data]
-      properties:
-        data: { $ref: "#/components/schemas/Article" }
-
-    UserListEnvelope:
-      allOf:
-        - type: object
-          required: [data]
-          properties:
-            data:
-              type: array
-              items: { $ref: "#/components/schemas/User" }
-        - $ref: "#/components/schemas/PaginationMeta"
-
-    ArticleListEnvelope:
-      allOf:
-        - type: object
-          required: [data]
-          properties:
-            data:
-              type: array
-              items: { $ref: "#/components/schemas/Article" }
-        - $ref: "#/components/schemas/PaginationMeta"
 
     DataString:
       type: object
@@ -437,6 +368,9 @@ components:
       properties:
         message: { type: string }
         message_key: { type: string }
+        details:
+          type: object
+          additionalProperties: true
         fields:
           type: object
           additionalProperties: { type: string }
@@ -473,8 +407,18 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
+    BadGateway:
+      description: Upstream dependency is unavailable.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
     ValidationError:
       description: Validation failed (per-field messages in error.fields).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    TooManyRequests:
+      description: Too many requests.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }

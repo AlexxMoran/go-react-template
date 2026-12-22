@@ -1,7 +1,3 @@
-// Package app wires the platform and domains together into an HTTP application
-// and runs it. NewServer builds the fully configured http.Handler (the Mat
-// Ryer / Grafana pattern: a single constructor that takes its dependencies and
-// returns a handler); Run owns process lifecycle and graceful shutdown.
 package app
 
 import (
@@ -14,49 +10,51 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yourorg/goapp/api"
-	"github.com/yourorg/goapp/internal/article"
 	"github.com/yourorg/goapp/internal/auth"
-	"github.com/yourorg/goapp/internal/platform/authz"
-	"github.com/yourorg/goapp/internal/platform/cache"
+	authadapters "github.com/yourorg/goapp/internal/auth/adapters"
+	authapp "github.com/yourorg/goapp/internal/auth/app"
+	authusecase "github.com/yourorg/goapp/internal/auth/app/usecase"
+	"github.com/yourorg/goapp/internal/notifications"
 	"github.com/yourorg/goapp/internal/platform/config"
 	"github.com/yourorg/goapp/internal/platform/health"
 	"github.com/yourorg/goapp/internal/platform/httpx"
+	"github.com/yourorg/goapp/internal/platform/jobs"
 	"github.com/yourorg/goapp/internal/platform/metrics"
 	"github.com/yourorg/goapp/internal/platform/middleware"
+	"github.com/yourorg/goapp/internal/platform/ratelimit"
 	"github.com/yourorg/goapp/internal/user"
 )
 
-// NewServer constructs the application's HTTP handler with all routes and
-// middleware wired in. All dependencies are passed as arguments; nothing is read
-// from globals.
-func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, notifier auth.Notifier, articleCache cache.Cache) http.Handler {
-	// ── compose dependencies ────────────────────────────────────────────────
-	// The composition root is the one place allowed to construct concrete
-	// modules and wire them together. auth consumes the user module and the
-	// notifications module through its own ports (auth.Users, auth.Notifier);
-	// the concrete implementations are injected here.
+func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, jobClient *jobs.Client, limiter *ratelimit.Limiter) http.Handler {
+	notifier := notifications.NewEnqueuer(jobClient)
+	resetQueue := auth.NewJobEnqueuer(jobClient)
 	jwtManager := auth.NewJWTManager(cfg.JWT)
 	userModule := user.New(pool)
-	authService := auth.NewService(pool, jwtManager, userModule)
 
-	authHandler := auth.NewHandler(authService, userModule, notifier, cfg.Cookie, jwtManager.RefreshTTL(), logger)
-	userHandler := user.NewHandler(userModule, logger)
-	articleHandler := article.NewHandler(pool, logger, articleCache, cfg.Cache.TTL)
+	authModule := authapp.NewModule(authadapters.NewStore(pool), authapp.Dependencies{
+		Users:           userModule,
+		Hasher:          auth.PasswordHasher{},
+		Tokens:          jwtManager,
+		Notifier:        notifier,
+		ResetQueue:      resetQueue,
+		AccountDeletion: authusecase.AccountDeletionModules{},
+		Logger:          logger,
+	})
+	authHandler := auth.NewHandler(authModule, cfg.Cookie, jwtManager.RefreshTTL(), logger)
 
-	authenticate := auth.Authenticate(jwtManager, logger)
-	requireAuth := authz.RequireAuth(logger)
+	authenticate := auth.Authenticate(jwtManager, userModule, logger)
+	requireAuth := middleware.RequireAuth(logger)
 
-	// ── router ──────────────────────────────────────────────────────────────
 	if cfg.IsProduction() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
-	// Derive ClientIP from the real connection only; behind a trusted proxy,
-	// replace nil with the proxy CIDRs so rate limiting can't be spoofed via
-	// X-Forwarded-For.
-	_ = r.SetTrustedProxies(nil)
+	r.TrustedPlatform = cfg.Proxies.Platform
+	if err := r.SetTrustedProxies(cfg.Proxies.CIDRs); err != nil {
+		logger.Error("invalid TRUSTED_PROXIES, falling back to trusting none", slog.Any("error", err))
+		_ = r.SetTrustedProxies(nil)
+	}
 
-	// Global middleware — applies to everything below, including health probes.
 	r.Use(middleware.RequestID())
 	r.Use(middleware.RequestLogger(logger))
 	r.Use(middleware.Recoverer(logger))
@@ -68,38 +66,59 @@ func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, notif
 		r.GET("/metrics", metrics.Handler(registry))
 	}
 
-	// Health/readiness probes are registered before the rate limiter and request
-	// timeout, so frequent orchestrator probes are never throttled.
 	checker := health.New()
 	checker.Register("database", func(ctx context.Context) error { return pool.Ping(ctx) })
-	r.GET("/health", live)                 // liveness alias (kept for convenience)
-	r.GET("/health/live", live)            // is the process up?
-	r.GET("/health/ready", ready(checker)) // can it serve traffic? (pings the DB)
+	r.GET(healthPath, live)
+	r.GET(healthLivePath, live)
+	r.GET(healthReadyPath, ready(checker))
 
-	// API contract: the raw spec plus an interactive docs UI.
 	r.GET("/openapi.yaml", openapiSpec)
 	r.GET("/docs", docsUI)
 
-	// Heavier protections apply to the API surface, not to health probes.
-	if cfg.RateLimit.Enabled {
-		r.Use(middleware.RateLimit(cfg.RateLimit.RPS, cfg.RateLimit.Burst, logger))
-	}
+	limit := rateLimitFactory(logger, limiter)
 	r.Use(middleware.BodySizeLimit(cfg.HTTP.MaxBodyBytes))
 	r.Use(middleware.Timeout(cfg.HTTP.RequestTimeout))
 
 	api := r.Group("/api")
-	// Optional authentication for the whole API surface: populates the actor
-	// when a valid token is present; protected routes additionally use
-	// requireAuth.
+	if cfg.RateLimit.Enabled {
+		// Ahead of authentication: a request turned away for a bad token costs
+		// the origin just as much as one that gets through, and would otherwise
+		// never be counted at all.
+		api.Use(limit(globalPolicy(cfg.RateLimit)))
+	}
 	api.Use(authenticate)
 
-	authHandler.RegisterRoutes(api.Group("/auth"), requireAuth)
-
-	v1 := api.Group("/v1")
-	userHandler.RegisterRoutes(v1.Group("/users"), requireAuth)
-	articleHandler.RegisterRoutes(v1.Group("/articles"), requireAuth)
+	authHandler.RegisterRoutes(api.Group("/auth"), requireAuth, limit)
 
 	return r
+}
+
+// The backstop covers every route, including those that carry their own
+// policy. Skipping it there would need either a registry of paths or a reliance
+// on registration order, both of which cost more clarity than the extra round
+// trip they save on endpoints this rare.
+//
+// It keys by address. Most of what it guards is reachable anonymously, and on
+// those routes identity is the caller's to pick: holding several accounts would
+// multiply the allowance by the number of tokens they can present.
+func globalPolicy(cfg config.RateLimitConfig) ratelimit.Policy {
+	return ratelimit.Policy{
+		Name:  "global",
+		Every: time.Duration(float64(time.Second) / cfg.RPS),
+		Burst: cfg.Burst,
+	}
+}
+
+// RATE_LIMIT_ENABLED governs only the global backstop. A policy a module pins to
+// one of its own routes is a deliberate guard on that endpoint, so it is not
+// something a single environment variable should be able to switch off.
+func rateLimitFactory(logger *slog.Logger, limiter *ratelimit.Limiter) ratelimit.Factory {
+	return func(policy ratelimit.Policy) gin.HandlerFunc {
+		if limiter == nil {
+			return func(c *gin.Context) { c.Next() }
+		}
+		return ratelimit.Middleware(limiter.For(policy), policy, logger)
+	}
 }
 
 type healthResponse struct {
@@ -107,17 +126,14 @@ type healthResponse struct {
 	Checks map[string]string `json:"checks,omitempty"`
 }
 
-// live reports that the process is up and able to answer requests.
 func live(c *gin.Context) {
 	httpx.JSON(c, http.StatusOK, healthResponse{Status: "ok"})
 }
 
-// openapiSpec serves the embedded OpenAPI document.
 func openapiSpec(c *gin.Context) {
 	c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.Spec)
 }
 
-// docsUI serves an interactive API reference (Scalar) that loads the spec.
 func docsUI(c *gin.Context) {
 	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(docsHTML))
 }
@@ -135,11 +151,9 @@ const docsHTML = `<!doctype html>
   </body>
 </html>`
 
-// ready runs the dependency checks (e.g. a DB ping) and reports 200 when the
-// service can serve traffic, 503 otherwise.
 func ready(checker *health.Checker) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), healthCheckTimeout)
 		defer cancel()
 
 		ok, statuses := checker.Run(ctx)

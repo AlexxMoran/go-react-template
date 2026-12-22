@@ -10,12 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/yourorg/goapp/pkg/apperror"
+	"github.com/yourorg/goapp/internal/apperror"
 	"github.com/yourorg/goapp/test/testsupport"
 )
 
-// Shared per-package fixtures, started once by TestMain. Tests isolate the
-// database with testsupport.Truncate.
 var (
 	pool      *pgxpool.Pool
 	redisAddr string
@@ -46,7 +44,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// assertMessageKey fails unless err is an *apperror.Error carrying want.
 func assertMessageKey(t *testing.T, err error, want string) {
 	t.Helper()
 	if err == nil {

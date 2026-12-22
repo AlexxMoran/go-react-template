@@ -1,9 +1,8 @@
-// Command api is the HTTP API entrypoint. It stays intentionally tiny: install
-// signal handling and delegate everything to app.Run.
 package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -13,9 +12,20 @@ import (
 )
 
 func main() {
+	healthCheck := flag.Bool("health-check", false, "probe the readiness endpoint and exit")
+	flag.Parse()
+
+	if *healthCheck {
+		if err := app.ProbeAPIReadiness(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, "unhealthy:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
-	if err := app.Run(ctx); err != nil {
+	if err := app.RunAPI(ctx); err != nil {
 		stop()
 		fmt.Fprintln(os.Stderr, "fatal:", err)
 		os.Exit(1)

@@ -11,7 +11,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/yourorg/goapp/internal/platform/authz"
+	"github.com/yourorg/goapp/internal/authz"
 	"github.com/yourorg/goapp/internal/platform/config"
 	"github.com/yourorg/goapp/internal/platform/database"
 	"github.com/yourorg/goapp/internal/platform/database/gen"
@@ -22,8 +22,6 @@ import (
 	"github.com/yourorg/goapp/test/testsupport"
 )
 
-// TestPurgeExpiredRefreshTokens verifies the cleanup query behind the periodic
-// job: expired and revoked tokens are deleted, valid ones are kept.
 func TestPurgeExpiredRefreshTokens(t *testing.T) {
 	testsupport.Truncate(t, pool)
 	ctx := context.Background()
@@ -56,22 +54,20 @@ func TestPurgeExpiredRefreshTokens(t *testing.T) {
 	assertTokenExists(t, q, "revoked-hash", false)
 }
 
-// TestJobs_EnqueueAndProcess exercises the real asynq runtime end-to-end: a task
-// enqueued via jobs.Client is picked up and run by a jobs.Server worker.
 func TestJobs_EnqueueAndProcess(t *testing.T) {
 	redis := config.RedisConfig{Addr: redisAddr}
 	log := logger.New("test", "error")
 
-	srv := jobs.NewServer(redis, config.JobsConfig{Concurrency: 2}, log)
+	worker := jobs.NewWorker(redis, config.JobsConfig{Concurrency: 2}, log)
 	processed := make(chan string, 1)
-	srv.HandleFunc("test:ping", func(_ context.Context, task *asynq.Task) error {
+	worker.HandleFunc("test:ping", func(_ context.Context, task *asynq.Task) error {
 		processed <- string(task.Payload())
 		return nil
 	})
-	if err := srv.Start(); err != nil {
-		t.Fatalf("start server: %v", err)
+	if err := worker.Start(); err != nil {
+		t.Fatalf("start worker: %v", err)
 	}
-	defer srv.Stop()
+	defer worker.Stop()
 
 	client := jobs.NewClient(redis)
 	defer func() { _ = client.Close() }()
@@ -88,6 +84,81 @@ func TestJobs_EnqueueAndProcess(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("task was not processed within 10s")
 	}
+}
+
+// A periodic task that fails must not block the runs that follow it. Pinning one
+// to a fixed asynq.TaskID does exactly that: the failed task keeps its key in
+// retry and then archived state, and every later enqueue is refused for as long
+// as it lives there.
+func TestJobs_FailedTaskDoesNotBlockTheNextRun(t *testing.T) {
+	redis := config.RedisConfig{Addr: redisAddr}
+	log := logger.New("test", "error")
+
+	const taskType = "test:periodic"
+
+	worker := jobs.NewWorker(redis, config.JobsConfig{Concurrency: 1}, log)
+	attempted := make(chan struct{}, 4)
+	worker.HandleFunc(taskType, func(context.Context, *asynq.Task) error {
+		attempted <- struct{}{}
+		return errors.New("handler failed on purpose")
+	})
+	if err := worker.Start(); err != nil {
+		t.Fatalf("start worker: %v", err)
+	}
+	defer worker.Stop()
+
+	client := jobs.NewClient(redis)
+	defer func() { _ = client.Close() }()
+
+	ctx := context.Background()
+	tick := func() error {
+		return client.Enqueue(ctx, asynq.NewTask(taskType, nil), asynq.MaxRetry(0))
+	}
+
+	if err := tick(); err != nil {
+		t.Fatalf("first tick: %v", err)
+	}
+	awaitAttempt(t, attempted, "first run was never attempted")
+	awaitQueueDrained(t, redis)
+
+	if err := tick(); err != nil {
+		t.Fatalf("tick after a failed run was refused: %v", err)
+	}
+	awaitAttempt(t, attempted, "the run after a failure never happened")
+}
+
+func awaitAttempt(t *testing.T, attempted <-chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-attempted:
+	case <-time.After(10 * time.Second):
+		t.Fatal(message)
+	}
+}
+
+// The handler signals from inside itself, before asynq records the task as
+// finished, so waiting on that signal alone still leaves the task active and
+// any completion-time behaviour untested.
+func awaitQueueDrained(t *testing.T, redis config.RedisConfig) {
+	t.Helper()
+
+	inspector := asynq.NewInspector(asynq.RedisClientOpt{
+		Addr: redis.Addr, Password: redis.Password, DB: redis.DB,
+	})
+	defer func() { _ = inspector.Close() }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		info, err := inspector.GetQueueInfo("default")
+		if err != nil {
+			t.Fatalf("queue info: %v", err)
+		}
+		if info.Active == 0 && info.Pending == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("queue did not drain within 10s")
 }
 
 func createToken(t *testing.T, q *gen.Queries, userID int64, hash string, expires time.Time) {

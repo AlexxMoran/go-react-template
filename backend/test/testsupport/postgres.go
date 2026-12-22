@@ -11,23 +11,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the database/sql "pgx" driver for goose
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// Postgres is a running PostgreSQL container with the schema applied, paired with
-// a pgx pool connected to it.
 type Postgres struct {
 	Pool      *pgxpool.Pool
 	container *postgres.PostgresContainer
 }
 
-// StartPostgres boots a disposable PostgreSQL container, applies all goose
-// migrations and returns a ready-to-use pool. Call Close to tear it down (the
-// integration suite does this once per package from TestMain).
 func StartPostgres(ctx context.Context) (*Postgres, error) {
 	container, err := postgres.Run(ctx, "postgres:17",
 		postgres.WithDatabase("goapp_test"),
@@ -63,7 +58,6 @@ func StartPostgres(ctx context.Context) (*Postgres, error) {
 	return &Postgres{Pool: pool, container: container}, nil
 }
 
-// Close releases the pool and terminates the container.
 func (p *Postgres) Close(ctx context.Context) {
 	if p.Pool != nil {
 		p.Pool.Close()
@@ -73,7 +67,6 @@ func (p *Postgres) Close(ctx context.Context) {
 	}
 }
 
-// migrate applies the project's goose migrations to a fresh database.
 func migrate(dsn string) error {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -88,14 +81,10 @@ func migrate(dsn string) error {
 	return goose.Up(db, migrationsDir())
 }
 
-// migrationsDir resolves the repo's db/migrations directory from the module root,
-// so the suite works regardless of the test's working directory.
 func migrationsDir() string {
 	return filepath.Join(repoRoot(), "db", "migrations")
 }
 
-// repoRoot walks up from the working directory to the backend module root (the
-// directory containing go.mod).
 func repoRoot() string {
 	dir, _ := os.Getwd()
 	for {

@@ -8,57 +8,46 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/yourorg/goapp/internal/platform/authz"
+	"github.com/yourorg/goapp/internal/auth/app"
+	"github.com/yourorg/goapp/internal/auth/app/usecase"
 	"github.com/yourorg/goapp/internal/platform/config"
 	"github.com/yourorg/goapp/internal/platform/httpx"
-	"github.com/yourorg/goapp/internal/user/userapi"
-	"github.com/yourorg/goapp/pkg/apperror"
 )
 
 const refreshCookieName = "refresh_token"
 
-// Handler exposes the authentication HTTP endpoints.
 type Handler struct {
-	svc        *Service
-	users      Users
-	notifier   Notifier
+	mod        *app.Module
 	cookie     config.CookieConfig
 	refreshTTL time.Duration
 	logger     *slog.Logger
 }
 
-func NewHandler(svc *Service, users Users, notifier Notifier, cookie config.CookieConfig, refreshTTL time.Duration, logger *slog.Logger) *Handler {
-	return &Handler{svc: svc, users: users, notifier: notifier, cookie: cookie, refreshTTL: refreshTTL, logger: logger}
+func NewHandler(mod *app.Module, cookie config.CookieConfig, refreshTTL time.Duration, logger *slog.Logger) *Handler {
+	return &Handler{mod: mod, cookie: cookie, refreshTTL: refreshTTL, logger: logger}
 }
 
 func (h *Handler) Register(c *gin.Context) {
-	req, err := httpx.DecodeValid[RegisterRequest](c)
+	command, err := decodeRegisterCommand(c)
 	if err != nil {
 		httpx.WriteError(c, h.logger, err)
 		return
 	}
-	u, err := h.svc.Register(c.Request.Context(), strings.ToLower(strings.TrimSpace(req.Email)), req.Password, req.FirstName, req.LastName)
+	user, err := h.mod.Register.Execute(c.Request.Context(), command)
 	if err != nil {
 		httpx.WriteError(c, h.logger, err)
 		return
 	}
-	// Best-effort async side effect: a failed notification must not fail
-	// registration. The notifications module turns this into a welcome email.
-	if h.notifier != nil {
-		if err := h.notifier.NotifyWelcome(c.Request.Context(), u.ID, u.Email, u.FirstName); err != nil {
-			h.logger.Warn("notify welcome", slog.String("err", err.Error()))
-		}
-	}
-	httpx.Data(c, http.StatusCreated, userapi.ToResponse(u))
+	httpx.Data(c, http.StatusCreated, h.mod.Presenter.PresentUser(user))
 }
 
 func (h *Handler) Login(c *gin.Context) {
-	req, err := httpx.DecodeValid[LoginRequest](c)
+	command, err := decodeLoginCommand(c)
 	if err != nil {
 		httpx.WriteError(c, h.logger, err)
 		return
 	}
-	_, pair, err := h.svc.Login(c.Request.Context(), strings.ToLower(strings.TrimSpace(req.Email)), req.Password)
+	pair, err := h.mod.Login.Execute(c.Request.Context(), command)
 	if err != nil {
 		httpx.WriteError(c, h.logger, err)
 		return
@@ -67,13 +56,39 @@ func (h *Handler) Login(c *gin.Context) {
 	httpx.JSON(c, http.StatusOK, TokenResponse{AccessToken: pair.AccessToken, TokenType: "bearer"})
 }
 
-func (h *Handler) Refresh(c *gin.Context) {
-	token, err := c.Cookie(refreshCookieName)
-	if err != nil || token == "" {
-		httpx.WriteError(c, h.logger, apperror.Unauthorized("missing_token", "Refresh token is missing"))
+func (h *Handler) RequestPasswordReset(c *gin.Context) {
+	command, err := decodePasswordResetCommand(c)
+	if err != nil {
+		httpx.WriteError(c, h.logger, err)
 		return
 	}
-	pair, err := h.svc.Refresh(c.Request.Context(), token)
+	if err := h.mod.EnqueuePasswordReset.Execute(c.Request.Context(), command); err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) ConfirmPasswordReset(c *gin.Context) {
+	command, err := decodeConfirmPasswordResetCommand(c)
+	if err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	if err := h.mod.ConfirmPasswordReset.Execute(c.Request.Context(), command); err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) Refresh(c *gin.Context) {
+	command, err := decodeRefreshCommand(c)
+	if err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	pair, err := h.mod.Refresh.Execute(c.Request.Context(), command)
 	if err != nil {
 		httpx.WriteError(c, h.logger, err)
 		return
@@ -83,68 +98,73 @@ func (h *Handler) Refresh(c *gin.Context) {
 }
 
 func (h *Handler) Logout(c *gin.Context) {
-	if token, err := c.Cookie(refreshCookieName); err == nil {
-		_ = h.svc.Logout(c.Request.Context(), token)
-	}
+	_ = h.mod.Logout(c.Request.Context(), decodeLogoutCommand(c))
 	h.clearRefreshCookie(c)
 	httpx.JSON(c, http.StatusOK, map[string]string{"detail": "Successfully logged out"})
 }
 
-// Me returns the current user with their global permission map.
 func (h *Handler) Me(c *gin.Context) {
-	actor, _ := authz.ActorFrom(c.Request.Context())
-	u, err := h.users.GetByID(c.Request.Context(), actor.ID)
+	command, err := decodeGetMeCommand(c)
 	if err != nil {
 		httpx.WriteError(c, h.logger, err)
 		return
 	}
-	resp := userapi.ToResponse(u)
-	resp.Permissions = userapi.Permissions(actor, u)
-	httpx.Data(c, http.StatusOK, resp)
+	user, err := h.mod.GetMe(c.Request.Context(), command.Actor)
+	if err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	httpx.Data(c, http.StatusOK, h.mod.Presenter.PresentCurrentUser(command.Actor, user))
 }
 
 func (h *Handler) UpdateMe(c *gin.Context) {
-	actor, _ := authz.ActorFrom(c.Request.Context())
-	req, err := httpx.DecodeValid[UpdateProfileRequest](c)
+	command, err := decodeUpdateProfileCommand(c)
 	if err != nil {
 		httpx.WriteError(c, h.logger, err)
 		return
 	}
-	u, err := h.svc.UpdateProfile(c.Request.Context(), actor.ID, req.FirstName, req.LastName)
+	user, err := h.mod.UpdateProfile.Execute(c.Request.Context(), command)
 	if err != nil {
 		httpx.WriteError(c, h.logger, err)
 		return
 	}
-	httpx.Data(c, http.StatusOK, userapi.ToResponse(u))
+	httpx.Data(c, http.StatusOK, h.mod.Presenter.PresentUser(user))
 }
 
-// ── cookie helpers ───────────────────────────────────────────────────────────
+func (h *Handler) UpdateLocale(c *gin.Context) {
+	command, err := decodeUpdateLocaleCommand(c)
+	if err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	if err := h.mod.UpdateLocale.Execute(c.Request.Context(), command); err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) ChangePassword(c *gin.Context) {
+	command, err := decodeChangePasswordCommand(c)
+	if err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	pair, err := h.mod.ChangePassword.Execute(c.Request.Context(), command)
+	if err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	h.setRefreshCookie(c, pair.RefreshToken, pair.RefreshExpiresAt)
+	httpx.JSON(c, http.StatusOK, TokenResponse{AccessToken: pair.AccessToken, TokenType: "bearer"})
+}
 
 func (h *Handler) setRefreshCookie(c *gin.Context, token string, expires time.Time) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     refreshCookieName,
-		Value:    token,
-		Path:     "/api/auth",
-		Domain:   h.cookie.Domain,
-		Expires:  expires,
-		MaxAge:   int(time.Until(expires).Seconds()),
-		HttpOnly: true,
-		Secure:   h.cookie.Secure,
-		SameSite: parseSameSite(h.cookie.SameSite),
-	})
+	http.SetCookie(c.Writer, &http.Cookie{Name: refreshCookieName, Value: token, Path: "/api/auth", Domain: h.cookie.Domain, Expires: expires, MaxAge: int(time.Until(expires).Seconds()), HttpOnly: true, Secure: h.cookie.Secure, SameSite: parseSameSite(h.cookie.SameSite)})
 }
 
 func (h *Handler) clearRefreshCookie(c *gin.Context) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     refreshCookieName,
-		Value:    "",
-		Path:     "/api/auth",
-		Domain:   h.cookie.Domain,
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   h.cookie.Secure,
-		SameSite: parseSameSite(h.cookie.SameSite),
-	})
+	http.SetCookie(c.Writer, &http.Cookie{Name: refreshCookieName, Value: "", Path: "/api/auth", Domain: h.cookie.Domain, MaxAge: -1, HttpOnly: true, Secure: h.cookie.Secure, SameSite: parseSameSite(h.cookie.SameSite)})
 }
 
 func parseSameSite(s string) http.SameSite {
@@ -156,4 +176,25 @@ func parseSameSite(s string) http.SameSite {
 	default:
 		return http.SameSiteLaxMode
 	}
+}
+
+func (h *Handler) DeleteAccount(c *gin.Context) {
+	command, err := decodeGetMeCommand(c)
+	if err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	request, err := httpx.Decode[struct {
+		Password string `json:"password"`
+	}](c)
+	if err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	if err := h.mod.DeleteAccount.Execute(c.Request.Context(), usecase.DeleteAccountCommand{Actor: command.Actor, Password: request.Password}); err != nil {
+		httpx.WriteError(c, h.logger, err)
+		return
+	}
+	h.clearRefreshCookie(c)
+	c.Status(http.StatusNoContent)
 }

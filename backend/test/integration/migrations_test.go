@@ -8,7 +8,11 @@ import (
 )
 
 func TestMigrations_CreateExpectedTables(t *testing.T) {
-	tables := []string{"users", "refresh_tokens", "articles"}
+	tables := []string{
+		"users",
+		"refresh_tokens",
+		"password_reset_tokens",
+	}
 
 	for _, table := range tables {
 		t.Run(table, func(t *testing.T) {

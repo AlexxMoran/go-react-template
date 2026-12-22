@@ -7,8 +7,9 @@ CREATE TABLE users (
     role            TEXT        NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
     first_name      TEXT        NOT NULL DEFAULT '',
     last_name       TEXT        NOT NULL DEFAULT '',
+    locale          TEXT        NOT NULL DEFAULT 'en' CHECK (locale IN ('ru', 'en')),
     is_active       BOOLEAN     NOT NULL DEFAULT TRUE,
-    is_verified     BOOLEAN     NOT NULL DEFAULT FALSE,
+    deleted_at      TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );

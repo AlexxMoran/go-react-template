@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourorg/goapp/internal/platform/authz"
+	"github.com/yourorg/goapp/internal/authz"
 	"github.com/yourorg/goapp/internal/platform/config"
 	"github.com/yourorg/goapp/internal/user/userapi"
 )

@@ -1,0 +1,9 @@
+{{.Greeting}}
+{{range .Body}}
+{{range .}}{{.}}
+{{end}}{{end}}{{with .Action}}
+{{.Label}}:
+{{.URL}}
+{{end}}{{range .Outro}}
+{{range .}}{{.}}
+{{end}}{{end}}

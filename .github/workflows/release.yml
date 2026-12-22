@@ -1,13 +1,11 @@
 name: Release images
 
-# Build the API image on every PR (validation only) and publish it to GHCR on
-# pushes to the default branch and version tags. Deployment itself (k8s/Helm) is
-# intentionally left to the consuming project.
+# Build every production image on every PR (validation only) and publish them
+# to GHCR on version tags (git tag v1.2.3 && git push --tags). The server pulls
+# them through docker-compose.prod.yml; see docs/DEPLOY.md.
 on:
   pull_request:
   push:
-    branches:
-      - main
     tags:
       - "v*"
 
@@ -16,16 +14,25 @@ permissions:
   packages: write
 
 jobs:
-  api-image:
-    name: Build & publish API image
+  image:
+    name: Build & publish ${{ matrix.target }} image
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: api, context: backend }
+          - { target: worker, context: backend }
+          - { target: scheduler, context: backend }
+          - { target: migrate, context: backend }
+          - { target: web, context: frontend }
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
       - name: Image name (lowercase)
         id: img
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/api" >> "$GITHUB_OUTPUT"
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.target }}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
@@ -45,21 +52,28 @@ jobs:
           images: ${{ steps.img.outputs.name }}
           tags: |
             type=sha
-            type=ref,event=branch
             type=semver,pattern={{version}}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest
 
       - name: Build & push
         id: build
         uses: docker/build-push-action@v6
         with:
-          context: backend
-          target: api
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+          build-args: |
+            VERSION=${{ github.sha }}
+            VITE_SENTRY_RELEASE=${{ github.sha }}
+            VITE_SENTRY_DSN=${{ vars.SENTRY_WEB_DSN }}
+            SENTRY_ORG=${{ vars.SENTRY_ORG }}
+            SENTRY_PROJECT=${{ vars.SENTRY_WEB_PROJECT }}
+          secrets: |
+            sentry_auth_token=${{ github.event_name != 'pull_request' && secrets.SENTRY_AUTH_TOKEN || '' }}
 
       - name: Trivy image scan
         if: github.event_name != 'pull_request'

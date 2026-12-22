@@ -25,12 +25,14 @@ func RunAPI(ctx context.Context) (err error) {
 	limiter := ratelimit.New(cfg.Redis)
 	defer func() { _ = limiter.Close() }()
 
+	shuttingDown := make(chan struct{})
 	srv := &http.Server{
 		Addr:         cfg.HTTP.Addr(),
-		Handler:      NewServer(cfg, log, app.pool, jobClient, limiter),
+		Handler:      NewServer(cfg, log, app.pool, jobClient, limiter, shuttingDown),
 		ReadTimeout:  cfg.HTTP.ReadTimeout,
 		WriteTimeout: cfg.HTTP.WriteTimeout,
 	}
+	srv.RegisterOnShutdown(func() { close(shuttingDown) })
 
 	failed := serveHTTP(srv)
 	log.Info("http server listening", "addr", cfg.HTTP.Addr(), "env", cfg.Env)

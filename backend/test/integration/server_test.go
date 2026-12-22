@@ -34,7 +34,7 @@ func newTestServer() http.Handler {
 		Redis:     config.RedisConfig{Addr: redisAddr},
 		App:       config.AppConfig{PublicURL: "http://localhost:4200"},
 	}
-	return app.NewServer(cfg, logger.New("test", "error"), pool, jobs.NewClient(cfg.Redis), nil)
+	return app.NewServer(cfg, logger.New("test", "error"), pool, jobs.NewClient(cfg.Redis), nil, nil)
 }
 
 func TestServer_HealthLive(t *testing.T) {

@@ -26,7 +26,9 @@ import (
 	"github.com/yourorg/goapp/internal/user"
 )
 
-func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, jobClient *jobs.Client, limiter *ratelimit.Limiter) http.Handler {
+// NewServer builds the API handler. Stream routes end when shuttingDown
+// closes; nil means they are never told.
+func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, jobClient *jobs.Client, limiter *ratelimit.Limiter, shuttingDown <-chan struct{}) http.Handler {
 	notifier := notifications.NewEnqueuer(jobClient)
 	resetQueue := auth.NewJobEnqueuer(jobClient)
 	jwtManager := auth.NewJWTManager(cfg.JWT)
@@ -87,7 +89,7 @@ func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, jobCl
 		shared = append(shared, limit(globalPolicy(cfg.RateLimit)))
 	}
 	shared = append(shared, authenticate)
-	api, streamAPI := apiGroups(r, cfg, shared)
+	api, streamAPI := apiGroups(r, cfg, shared, shuttingDown)
 	if cfg.Env == "development" {
 		streamAPI.GET("/dev/stream", devStream(cfg.HTTP))
 	}
@@ -99,13 +101,16 @@ func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, jobCl
 
 // apiGroups returns two groups on /api that share the given middleware and
 // differ only in their request timeout: ordinary routes get HTTP_REQUEST_TIMEOUT,
-// streaming routes get HTTP_STREAM_MAX_DURATION. A module that streams receives
-// a subgroup of streamAPI.
-func apiGroups(r *gin.Engine, cfg config.Config, shared []gin.HandlerFunc) (api, streamAPI *gin.RouterGroup) {
-	with := func(timeout time.Duration) []gin.HandlerFunc {
-		return append(append([]gin.HandlerFunc{}, shared...), middleware.Timeout(timeout))
+// streaming routes get HTTP_STREAM_MAX_DURATION and end when shutdown begins,
+// so a graceful shutdown does not wait for open streams. A module that streams
+// receives a subgroup of streamAPI.
+func apiGroups(r *gin.Engine, cfg config.Config, shared []gin.HandlerFunc, shuttingDown <-chan struct{}) (api, streamAPI *gin.RouterGroup) {
+	with := func(extra ...gin.HandlerFunc) []gin.HandlerFunc {
+		return append(append([]gin.HandlerFunc{}, shared...), extra...)
 	}
-	return r.Group("/api", with(cfg.HTTP.RequestTimeout)...), r.Group("/api", with(cfg.HTTP.StreamMaxDuration)...)
+	api = r.Group("/api", with(middleware.Timeout(cfg.HTTP.RequestTimeout))...)
+	streamAPI = r.Group("/api", with(middleware.Timeout(cfg.HTTP.StreamMaxDuration), middleware.EndOnShutdown(shuttingDown))...)
+	return api, streamAPI
 }
 
 // The backstop covers every route, including those that carry their own
@@ -192,24 +197,20 @@ func devStream(cfg config.HTTPConfig) gin.HandlerFunc {
 		if err != nil || count < 1 || count > maxDevStreamEvents {
 			count = 5
 		}
-		events := make(chan httpx.Event)
-		go func() {
-			defer close(events)
+		_ = httpx.Stream(c, cfg.StreamKeepAlive, cfg.StreamMaxDuration, func(ctx context.Context, send httpx.Send) error {
 			ticker := time.NewTicker(200 * time.Millisecond)
 			defer ticker.Stop()
 			for n := 1; n <= count; n++ {
 				select {
-				case <-c.Request.Context().Done():
-					return
+				case <-ctx.Done():
+					return nil
 				case <-ticker.C:
 				}
-				select {
-				case <-c.Request.Context().Done():
-					return
-				case events <- httpx.Event{Name: "tick", Data: map[string]int{"n": n}}:
+				if !send(httpx.Event{Name: "tick", Data: map[string]int{"n": n}}) {
+					return nil
 				}
 			}
-		}()
-		_ = httpx.Stream(c, cfg.StreamKeepAlive, cfg.StreamMaxDuration, events)
+			return nil
+		})
 	}
 }

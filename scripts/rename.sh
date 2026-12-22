@@ -14,14 +14,16 @@ usage="usage: make rename MODULE=github.com/<owner>/<repo> NAME=<project-name>"
 cd "$(dirname "$0")/.."
 [ -z "$(git status --porcelain)" ] || { echo "commit or stash your changes first: rename rewrites tracked files" >&2; exit 1; }
 
-# Database identifiers keep to underscores; image names follow the module's owner.
+# Database identifiers keep to underscores. Images live where the release
+# workflow pushes them, ghcr.io/<owner>/<repo> in lower case, which a GitHub
+# module path names; any other path keeps the placeholder to edit by hand.
 db_name="${name//-/_}"
-owner="yourorg"
-if [[ "$module" =~ ^github\.com/([^/]+)/ ]]; then
-  owner="$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')"
+image_prefix="ghcr.io/yourorg/$name"
+if [[ "$module" =~ ^github\.com/([^/]+)/([^/]+) ]]; then
+  image_prefix="$(printf 'ghcr.io/%s/%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" | tr '[:upper:]' '[:lower:]')"
 fi
 
-export RENAME_MODULE="$module" RENAME_NAME="$name" RENAME_DB_NAME="$db_name" RENAME_OWNER="$owner"
+export RENAME_MODULE="$module" RENAME_NAME="$name" RENAME_DB_NAME="$db_name" RENAME_IMAGE_PREFIX="$image_prefix"
 
 # perl, not sed: the same invocation works with BSD and GNU tools, and \Q...\E
 # keeps dots and slashes in the module path literal.
@@ -29,7 +31,7 @@ git ls-files -z -- ':!scripts/rename.sh' ':!scripts/rename-check.sh' |
   xargs -0 grep -lI --null -E 'yourorg|goapp' |
   xargs -0 perl -pi -e '
     s{\Qgithub.com/yourorg/goapp\E}{$ENV{RENAME_MODULE}}g;
-    s{\Qghcr.io/yourorg/goapp\E}{ghcr.io/$ENV{RENAME_OWNER}/$ENV{RENAME_NAME}}g;
+    s{\Qghcr.io/yourorg/goapp\E}{$ENV{RENAME_IMAGE_PREFIX}}g;
     s{(DB_NAME\s*(?:=|\?=|:-)\s*)goapp\b}{$1$ENV{RENAME_DB_NAME}}g;
     s{("DB_NAME",\s*)"goapp"}{$1"$ENV{RENAME_DB_NAME}"}g;
     s{\bgoapp_test\b}{$ENV{RENAME_DB_NAME}_test}g;

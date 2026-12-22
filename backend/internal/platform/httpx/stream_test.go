@@ -12,12 +12,13 @@ import (
 
 func TestStreamWritesEventsInOrderAndFlushes(t *testing.T) {
 	c, rec := testContext("/stream")
-	events := make(chan Event, 2)
-	events <- Event{Name: "a", Data: map[string]int{"x": 1}}
-	events <- Event{Name: "b", Data: map[string]int{"x": 2}}
-	close(events)
 
-	if err := Stream(c, time.Minute, time.Minute, events); err != nil {
+	err := Stream(c, time.Minute, time.Minute, func(_ context.Context, send Send) error {
+		send(Event{Name: "a", Data: map[string]int{"x": 1}})
+		send(Event{Name: "b", Data: map[string]int{"x": 2}})
+		return nil
+	})
+	if err != nil {
 		t.Fatalf("Stream() error = %v", err)
 	}
 
@@ -41,13 +42,12 @@ func TestStreamWritesEventsInOrderAndFlushes(t *testing.T) {
 
 func TestStreamSendsKeepAliveWhileIdle(t *testing.T) {
 	c, rec := testContext("/stream")
-	events := make(chan Event)
-	go func() {
-		time.Sleep(35 * time.Millisecond)
-		close(events)
-	}()
 
-	if err := Stream(c, 10*time.Millisecond, time.Minute, events); err != nil {
+	err := Stream(c, 10*time.Millisecond, time.Minute, func(context.Context, Send) error {
+		time.Sleep(35 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
 		t.Fatalf("Stream() error = %v", err)
 	}
 
@@ -56,25 +56,54 @@ func TestStreamSendsKeepAliveWhileIdle(t *testing.T) {
 	}
 }
 
-func TestStreamStopsWhenClientLeaves(t *testing.T) {
+func TestStreamStopsProducerWhenClientLeaves(t *testing.T) {
 	c, _ := testContext("/stream")
 	ctx, cancel := context.WithCancel(context.Background())
 	c.Request = c.Request.WithContext(ctx)
-	events := make(chan Event, 1)
-	events <- Event{Name: "first", Data: 1}
 
-	done := make(chan error, 1)
-	go func() { done <- Stream(c, time.Minute, time.Minute, events) }()
+	producerDone := make(chan struct{})
+	streamDone := make(chan error, 1)
+	go func() {
+		streamDone <- Stream(c, time.Minute, time.Minute, func(_ context.Context, send Send) error {
+			defer close(producerDone)
+			for send(Event{Name: "tick", Data: 1}) {
+				time.Sleep(time.Millisecond)
+			}
+			return errors.New("client left")
+		})
+	}()
 	time.Sleep(10 * time.Millisecond)
 	cancel()
 
 	select {
-	case err := <-done:
+	case err := <-streamDone:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Stream() error = %v, want context.Canceled", err)
 		}
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("Stream() kept running after the client left")
+	}
+	select {
+	case <-producerDone:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("the producer kept running after the client left")
+	}
+}
+
+func TestStreamSendsProducerFailureAsErrorEvent(t *testing.T) {
+	c, rec := testContext("/stream")
+
+	err := Stream(c, time.Minute, time.Minute, func(_ context.Context, send Send) error {
+		send(Event{Name: "chunk", Data: "partial"})
+		return apperror.NotFound("not_found", "Nothing here")
+	})
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+
+	want := "event: chunk\ndata: \"partial\"\n\nevent: error\ndata: {\"message\":\"Nothing here\",\"message_key\":\"not_found\"}\n\n"
+	if rec.Body.String() != want {
+		t.Fatalf("body = %q, want %q", rec.Body.String(), want)
 	}
 }
 

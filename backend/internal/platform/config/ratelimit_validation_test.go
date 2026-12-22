@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestValidateRejectsUnusableRateLimit(t *testing.T) {
 	cases := []struct {
@@ -19,6 +22,7 @@ func TestValidateRejectsUnusableRateLimit(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			cfg := Config{
 				JWT:       JWTConfig{AccessSecret: "access", RefreshSecret: "refresh"},
+				HTTP:      HTTPConfig{StreamKeepAlive: time.Second, StreamMaxDuration: time.Minute},
 				App:       AppConfig{PublicURL: "http://localhost:4200"},
 				RateLimit: testCase.rateLimit,
 				Mail:      MailConfig{Driver: MailDriverLog},

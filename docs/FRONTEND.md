@@ -65,8 +65,9 @@ frontend/src/
 `streamEvents(path, { signal, onEvent })` reads server-sent events with the
 session's token: a refused token is refreshed once and the stream reopened, a
 second refusal ends the session. An `error` event rejects with its `ApiError`;
-aborting the signal resolves quietly. `EventSource` is not used because it
-cannot send the token. An entity wraps it in its `api/` folder and a component
+aborting the signal resolves quietly. Unlike `httpClient`, it never shows a
+common message: the caller shows the failure with `useErrorNotice()`.
+`EventSource` is not used because it cannot send the token. An entity wraps it in its `api/` folder and a component
 aborts it on unmount; see [EXTENDING.md](EXTENDING.md#stream-a-response).
 
 ## Errors and Messages

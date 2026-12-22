@@ -31,7 +31,7 @@ leftovers="$(git grep -nIE 'yourorg|goapp' -- ':!scripts/rename.sh' ':!scripts/r
 [ "$(head -1 backend/go.mod)" = "module github.com/acme-co/my.app" ] || fail "go.mod module is $(head -1 backend/go.mod)"
 grep -q '"name": "my-app-frontend"' frontend/package.json || fail "package.json name not renamed"
 grep -q '^DB_NAME=my_app$' backend/.env.example || fail "DB_NAME is not my_app"
-grep -q '^IMAGE_PREFIX=ghcr.io/acme-co/my-app$' backend/.env.example || fail "IMAGE_PREFIX not derived from the module"
+grep -qxF "IMAGE_PREFIX=ghcr.io/acme-co/my.app" backend/.env.example || fail "IMAGE_PREFIX is not ghcr.io/<owner>/<repo> of the module, where CI publishes"
 
 (cd backend && go build ./... && go test ./... >/dev/null) || fail "backend does not build or test after rename"
 echo "rename-check: ok"

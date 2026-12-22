@@ -108,16 +108,20 @@ authentication; `streamAPI` swaps `HTTP_REQUEST_TIMEOUT` for
 `HTTP_STREAM_MAX_DURATION`. A module that streams receives a subgroup of it in
 its `RegisterRoutes`.
 
-`httpx.Stream(c, keepAlive, maxDuration, events)` is the only writer of such a
-response. The handler starts a producer goroutine that sends `httpx.Event`
-values into the channel and closes it when done; `Stream` writes and flushes
-each event, sends keep-alive comments while idle, lifts the server write
-deadline for this response only, and returns when the channel closes or the
-client leaves. The producer must stop on `c.Request.Context().Done()`. A
-failure after the stream started is sent as `httpx.StreamError(err)`; 5xx ones
-are logged like `WriteError` does. `GET /api/dev/stream` (development only)
-shows the whole pattern in `internal/app/server.go`. Caddy proxies `/api` with
-`flush_interval -1`, so events reach the browser one by one.
+`httpx.Stream(c, keepAlive, maxDuration, produce)` is the only writer of such
+a response. It runs `produce(ctx, send)` in its own goroutine with the
+request's context, writes and flushes each event it sends, sends keep-alive
+comments while idle, lifts the server write deadline for this response only,
+and returns when the producer returns or the client leaves. The producer uses
+only that `ctx`, never the `gin.Context`, which Gin reuses once the handler
+returns; `send` returns false once the client has gone. An error the producer
+returns is sent as an `error` event; 5xx ones are logged like `WriteError`
+does. Stream routes end when the server begins shutting down
+(`middleware.EndOnShutdown`), so a deploy does not wait for open streams.
+`GET /api/dev/stream` (development only) shows the whole pattern in
+`internal/app/server.go`. Caddy proxies `/api` with `flush_interval -1`, so
+events reach the browser one by one. See
+[EXTENDING.md](EXTENDING.md#stream-a-response).
 
 ## Module Shape
 

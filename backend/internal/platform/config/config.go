@@ -288,6 +288,11 @@ func (c Config) validate() error {
 			return fmt.Errorf("RATE_LIMIT_BURST must be at least 1")
 		}
 	}
+	// A zero keep-alive would panic in the ticker, and a zero duration would
+	// end every stream on its first write.
+	if c.HTTP.StreamKeepAlive <= 0 || c.HTTP.StreamMaxDuration <= 0 {
+		return fmt.Errorf("HTTP_STREAM_KEEP_ALIVE and HTTP_STREAM_MAX_DURATION must be greater than 0")
+	}
 	if c.Mail.Driver != MailDriverLog && c.Mail.Driver != MailDriverSMTP {
 		return fmt.Errorf("MAIL_DRIVER must be %q or %q", MailDriverLog, MailDriverSMTP)
 	}

@@ -43,6 +43,7 @@ A module is a bounded context: `projects`, `invoices`, `conversations`.
 5. **Wiring.** Build the module in `NewServer` (`internal/app/server.go`) and
    register its routes on a subgroup of `api`
    (`projectsHandler.RegisterRoutes(api.Group("/v1/projects"), requireAuth)`).
+   Business routes live under `/api/v1`; authentication stays at `/api/auth`.
 6. **Contract.** Add paths and schemas to `backend/api/openapi.yaml` and a call
    per response shape to `test/integration/openapi_test.go`.
 7. **Tests.** Domain rules as unit tests, SQL and HTTP in
@@ -74,8 +75,9 @@ product uses it.
 
    type Client interface {
        Complete(ctx context.Context, messages []Message) (string, error)
-       // Stream sends chunks until the answer ends or ctx is cancelled.
-       Stream(ctx context.Context, messages []Message, chunks chan<- string) error
+       // Stream calls onChunk for each part of the answer until it ends or ctx
+       // is cancelled.
+       Stream(ctx context.Context, messages []Message, onChunk func(text string)) error
    }
    ```
 
@@ -175,9 +177,10 @@ A module that stores user data takes part in `DELETE /api/auth/me`.
 
 Server-sent events for answers that arrive in parts.
 
-**Backend.** Register the route on `streamAPI` (it has the stream timeout
-instead of the request timeout), produce events in a goroutine, and let
-`httpx.Stream` write them:
+**Backend.** Register the route on `streamAPI`: it has the stream timeout
+instead of the request timeout and ends open streams when the server shuts
+down. `httpx.Stream` runs your producer in its own goroutine with the request's
+context and writes what it sends:
 
 ```go
 func (h *Handler) Answer(c *gin.Context) {
@@ -186,31 +189,30 @@ func (h *Handler) Answer(c *gin.Context) {
         httpx.WriteError(c, h.logger, err) // before the stream starts: a normal error
         return
     }
-    events := make(chan httpx.Event)
-    go func() {
-        defer close(events)
-        chunks := make(chan string)
-        go func() { defer close(chunks); err = h.mod.Answer(c.Request.Context(), command, chunks) }()
-        for chunk := range chunks {
-            select {
-            case events <- httpx.Event{Name: "chunk", Data: chunk}:
-            case <-c.Request.Context().Done():
-                return
-            }
-        }
-        if err != nil {
-            events <- httpx.StreamError(err)
-        }
-    }()
-    _ = httpx.Stream(c, h.stream.KeepAlive, h.stream.MaxDuration, events)
+    _ = httpx.Stream(c, h.stream.KeepAlive, h.stream.MaxDuration, func(ctx context.Context, send httpx.Send) error {
+        return h.mod.Answer(ctx, command, func(text string) {
+            send(httpx.Event{Name: "chunk", Data: text})
+        })
+    })
 }
 ```
 
-`GET /api/dev/stream` in `internal/app/server.go` is a running example. Add the
-path to the OpenAPI spec with `text/event-stream` as the response type.
+- The producer uses only the `ctx` it is given, never `c`: Gin reuses the
+  context object for another request once the handler returns.
+- `send` returns false once the client has left; long loops stop on it or on
+  `ctx.Done()`. Nothing is left running after a disconnect.
+- An error the producer returns becomes an `error` event (5xx ones are logged
+  and reach Sentry). A stream cut by `HTTP_STREAM_MAX_DURATION` simply ends, so
+  send a final `done` event when the client must tell a complete answer from
+  a cut one.
+- Pass `cfg.HTTP.StreamKeepAlive` and `cfg.HTTP.StreamMaxDuration` to the
+  handler. `GET /api/dev/stream` in `internal/app/server.go` is a running
+  example. Add the path to the OpenAPI spec with `text/event-stream` as the
+  response type.
 
 **Frontend.** Wrap the stream in the entity's `api/` folder and abort it when
-the component goes away:
+the component goes away. Stream failures are not shown by the HTTP client, so
+the caller shows them:
 
 ```ts
 // entities/assistant/api/answer.ts
@@ -219,17 +221,20 @@ export const streamAnswer = (question: string, signal: AbortSignal, onChunk: (te
     method: "POST",
     body: { question },
     signal,
-    onEvent: (event) => event.name === "chunk" && onChunk(event.data as string)
+    onEvent: (event) => {
+      if (event.name === "chunk") onChunk(event.data as string);
+    }
   });
 
 // in a component
+const noticeError = useErrorNotice();
 useEffect(() => {
   const controller = new AbortController();
-  void streamAnswer(question, controller.signal, (text) => setAnswer((previous) => previous + text)).catch(
-    (error) => noticeError(error)
+  streamAnswer(question, controller.signal, (text) => setAnswer((previous) => previous + text)).catch((error) =>
+    noticeError(error, "assistant_answerFailed")
   );
   return () => controller.abort();
-}, [question]);
+}, [question, noticeError]);
 ```
 
 ## Add organizations and memberships

@@ -131,3 +131,17 @@ func TestLoadDefaultsStreamLimits(t *testing.T) {
 		t.Fatalf("stream limits = %v / %v, want 10m / 15s", cfg.HTTP.StreamMaxDuration, cfg.HTTP.StreamKeepAlive)
 	}
 }
+
+func TestLoadRejectsNonPositiveStreamLimits(t *testing.T) {
+	t.Setenv("JWT_ACCESS_SECRET", "test-access-secret-test-access-secret")
+	t.Setenv("JWT_REFRESH_SECRET", "test-refresh-secret-test-refresh-secret")
+
+	for _, variable := range []string{"HTTP_STREAM_KEEP_ALIVE", "HTTP_STREAM_MAX_DURATION"} {
+		t.Run(variable, func(t *testing.T) {
+			t.Setenv(variable, "0s")
+			if _, err := Load(); err == nil {
+				t.Fatalf("expected %s=0s to fail", variable)
+			}
+		})
+	}
+}
